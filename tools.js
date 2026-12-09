@@ -634,6 +634,7 @@ const Tools = (() => {
     E.busy = true;
     try {
       await api('/api/student', { action: 'excuse-decision', id, decision, reason });
+      if (decision === 'approve') await Sync.pull(false);
       toast(decision === 'approve' ? 'Pasiteisinimas patvirtintas' : 'Pasiteisinimas atmestas');
       E.rows = null; E.st = 'idle';
     } catch (e) { toast(e.message); }
