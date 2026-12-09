@@ -250,6 +250,23 @@ export default handler(async (req, res, body) => {
       return { notificationPreferences: prefs };
     }
 
+    case 'excuse-notification-test': {
+      const me = await getUser(req); requirePerm(me, 'excuses.view');
+      if (!EMAIL_RE.test(String(me.email || '').trim())) {
+        throw new HttpError(400, 'Paskyroje nurodykite galiojantį el. pašto adresą.');
+      }
+      const [prefs] = await sql`SELECT notify_excuses_email AS enabled FROM users WHERE id = ${me.id}`;
+      if (!prefs.enabled) throw new HttpError(400, 'Pirmiausia įjunkite el. pašto pranešimus.');
+      try {
+        await sendMail(transport(), me.email, 'Bandomasis pasiteisinimų pranešimas',
+          'El. pašto pranešimai apie naujus mokinių pasiteisinimus veikia.');
+      } catch (e) {
+        console.error('student excuse test email', me.id, e.message);
+        throw new HttpError(502, 'Bandomojo laiško išsiųsti nepavyko. Patikrinkite el. pašto serverio nustatymus.');
+      }
+      return { ok: true };
+    }
+
     case 'excuse-notifications': {
       const me = await getUser(req); requirePerm(me, 'excuses.view');
       const scope = me.classIds;
