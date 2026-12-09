@@ -829,7 +829,7 @@ const Tools = (() => {
     app.innerHTML = `<div class="no-print">${head('Įrankiai', esc(curClass().name))}</div>` +
       `<div class="tool-tabs no-print">${tabs.map(([k, l]) => `<button class="btn ${tab === k ? 'primary' : ''}" data-act="tool-tab" data-t="${k}">${l}</button>`).join('')}</div>` + body;
   }
-  function renderExcusePage() { return renderExcuses(); }
+  function renderExcusePage() { app.innerHTML = renderExcuses(); }
 
   async function saveGroups() {
     const r = G.res;
