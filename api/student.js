@@ -190,18 +190,38 @@ export default handler(async (req, res, body) => {
       const [absence] = await sql`SELECT 1 AS x FROM records r JOIN student_classes sc ON sc.student_id = r.student_id AND sc.class_id = r.class_id
         WHERE r.student_id = ${sid} AND r.class_id = ${classId} AND r.d = ${d} AND r.s = 'A'`;
       if (!absence) throw new HttpError(400, 'Pasiteisinti galima tik jau pažymėtą praleidimą.');
+      let request;
       try {
-        const [request] = await sql`INSERT INTO student_excuses (id, student_id, class_id, d, reason)
+        [request] = await sql`INSERT INTO student_excuses (id, student_id, class_id, d, reason)
           VALUES (${newId('e')}, ${sid}, ${classId}, ${d}, ${reason}) RETURNING id`;
-        return { ok: true, id: request.id };
       } catch (e) {
         if (/duplicate key|unique/i.test(String(e.message))) throw new HttpError(409, 'Šiai dienai jau pateiktas laukiantis pasiteisinimas.');
         throw e;
       }
+      try {
+        const [student] = await sql`SELECT first_name AS first, last_name AS last FROM students WHERE id = ${sid}`;
+        const [committee] = await sql`SELECT name FROM classes WHERE id = ${classId}`;
+        const recipients = await sql`SELECT DISTINCT u.email FROM users u JOIN roles r ON r.id = u.role_id
+          WHERE u.active AND u.notify_excuses_email AND u.email <> '' AND (u.role_id = 'superadmin' OR r.perms @> '["excuses.view"]'::jsonb)
+            AND (u.role_id = 'superadmin' OR r.perms @> '["classes.all"]'::jsonb OR u.class_ids IS NULL OR u.class_ids ? ${classId})`;
+        if (recipients.length) {
+          const base = (process.env.PUBLIC_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`).replace(/\/+$/, '');
+          const name = [student.first, student.last].filter(Boolean).join(' ');
+          const text = `Pateiktas naujas mokinio pasiteisinimas.\n\nMokinys: ${name}\nKomitetas: ${committee.name}\nData: ${d}\n\nPeržiūrėkite prašymą: ${base}/`;
+          try {
+            const tx = transport();
+            for (const recipient of recipients) {
+              try { await sendMail(tx, recipient.email, 'Naujas mokinio pasiteisinimas', text); }
+              catch (e) { console.error('student excuse notification email', recipient.email, e.message); }
+            }
+          } catch (e) { console.error('student excuse notification email', e.message); }
+        }
+      } catch (e) { console.error('student excuse notification', request.id, e.message); }
+      return { ok: true, id: request.id };
     }
 
     case 'excuses': {
-      const me = await getUser(req); requirePerm(me, 'students.access');
+      const me = await getUser(req); requirePerm(me, 'excuses.view');
       const scope = me.classIds, status = str(body.status, 16);
       if (status && !['pending', 'approved', 'rejected'].includes(status)) throw new HttpError(400, 'Netinkamas būsenos filtras.');
       const rows = await sql`SELECT e.id, e.student_id AS "studentId", s.first_name AS first, s.last_name AS last,
@@ -213,11 +233,54 @@ export default handler(async (req, res, body) => {
         WHERE (${scope}::text[] IS NULL OR e.class_id = ANY(${scope}::text[]))
           AND (${status}::text = '' OR e.status = ${status})
         ORDER BY CASE WHEN e.status = 'pending' THEN 0 ELSE 1 END, e.d DESC, e.created_at DESC LIMIT 500`;
-      return { excuses: rows };
+      const [prefs] = await sql`SELECT notify_excuses_app AS "inApp", notify_excuses_email AS email
+        FROM users WHERE id = ${me.id}`;
+      return { excuses: rows, notificationPreferences: prefs };
+    }
+
+    case 'excuse-notification-settings': {
+      const me = await getUser(req); requirePerm(me, 'excuses.view');
+      if (typeof body.inApp !== 'boolean' || typeof body.email !== 'boolean') {
+        throw new HttpError(400, 'Pasirinkite, kuriuos pranešimus norite gauti.');
+      }
+      const [prefs] = await sql`UPDATE users SET notify_excuses_app = ${body.inApp},
+          notify_excuses_email = ${body.email}
+        WHERE id = ${me.id}
+        RETURNING notify_excuses_app AS "inApp", notify_excuses_email AS email`;
+      return { notificationPreferences: prefs };
+    }
+
+    case 'excuse-notifications': {
+      const me = await getUser(req); requirePerm(me, 'excuses.view');
+      const scope = me.classIds;
+      const since = body.since == null ? '' : str(body.since, 40);
+      if (since && !Number.isFinite(Date.parse(since))) {
+        throw new HttpError(400, 'Netinkamas pranešimų laikas.');
+      }
+      const [{ checkedAt }] = await sql`SELECT now() AS "checkedAt"`;
+      const checkedAtIso = new Date(checkedAt).toISOString();
+      const [prefs] = await sql`SELECT notify_excuses_app AS "notifyApp" FROM users WHERE id = ${me.id}`;
+      const [count] = await sql`SELECT count(*)::int AS "pendingCount" FROM student_excuses
+        WHERE status = 'pending' AND (${scope}::text[] IS NULL OR class_id = ANY(${scope}::text[]))`;
+      const newExcuses = since ? await sql`SELECT e.id, s.first_name AS first, s.last_name AS last, e.d,
+          e.created_at AS "createdAt"
+        FROM student_excuses e JOIN students s ON s.id = e.student_id
+        WHERE e.created_at > ${new Date(since).toISOString()}::timestamptz AND e.created_at <= ${checkedAtIso}::timestamptz
+          AND (${scope}::text[] IS NULL OR e.class_id = ANY(${scope}::text[]))
+        ORDER BY e.created_at
+        LIMIT 100` : [];
+      return {
+        pendingCount: count.pendingCount,
+        notifyApp: prefs.notifyApp,
+        newExcuses: newExcuses.map((x) => ({ id: x.id, name: [x.first, x.last].filter(Boolean).join(' '), d: x.d })),
+        checkedAt: checkedAtIso,
+      };
     }
 
     case 'excuse-decision': {
-      const me = await getUser(req); requirePerm(me, 'students.access');
+      const me = await getUser(req);
+      requirePerm(me, 'excuses.view');
+      requirePerm(me, 'excuses.decide');
       const id = str(body.id, 40), decision = str(body.decision, 16), reason = str(body.reason, 500);
       if (!ID_RE.test(id) || !['approve', 'reject'].includes(decision)) throw new HttpError(400, 'Netinkamas pasiteisinimas.');
       if (decision === 'reject' && !reason) throw new HttpError(400, 'Atmetant parašykite atmetimo priežastį.');

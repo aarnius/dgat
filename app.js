@@ -31,6 +31,7 @@ const ICON = {
 
 let state = { classes: [], students: [], records: {}, currentClassId: null }; // užpildoma iš serverio (Sync.pull)
 let view = 'dashboard';
+let pendingExcuses = 0, excusePollSince = null, excusePollUser = '', excusePollBusy = false, excusePollAt = 0;
 let attDate = today();
 let attSession = ''; // '' = automatiškai (pirma dienos veikla), '-' = visa diena, kitaip užsiėmimo id
 let repAct = false; // ataskaitose įskaičiuoti veiklų lankomumą
@@ -346,8 +347,8 @@ function planImport(items) {
 }
 
 /* ---------- rendering ---------- */
-const NAV = [['dashboard', 'Apžvalga', ICON.dash], ['attendance', 'Lankomumas', ICON.check], ['activities', 'Veiklos', ICON.cal], ['students', 'Mokiniai', ICON.users], ['allstudents', 'Visi mokiniai', ICON.users], ['classes', 'Komitetai', ICON.book], ['tools', 'Įrankiai', ICON.tools], ['register', 'Registras', ICON.book], ['reports', 'Ataskaitos', ICON.chart], ['data', 'Duomenys', ICON.db], ['logs', 'LOG', ICON.log], ['users', 'Vartotojai', ICON.users], ['roles', 'Rolės', ICON.shield]];
-const VIEW_PERM = { dashboard: 'dashboard.view', attendance: 'attendance.view', activities: 'activities.view', students: 'students.view', allstudents: 'students.view', classes: 'classes.manage', reports: 'reports.view', tools: 'tools.view', register: 'register.view', data: 'data.view', logs: 'logs.view', users: 'users.manage', roles: 'roles.manage' };
+const NAV = [['dashboard', 'Apžvalga', ICON.dash], ['attendance', 'Lankomumas', ICON.check], ['activities', 'Veiklos', ICON.cal], ['students', 'Mokiniai', ICON.users], ['allstudents', 'Visi mokiniai', ICON.users], ['classes', 'Komitetai', ICON.book], ['tools', 'Įrankiai', ICON.tools], ['excuses', 'Pasiteisinimai', ICON.check], ['register', 'Registras', ICON.book], ['reports', 'Ataskaitos', ICON.chart], ['data', 'Duomenys', ICON.db], ['logs', 'LOG', ICON.log], ['users', 'Vartotojai', ICON.users], ['roles', 'Rolės', ICON.shield]];
+const VIEW_PERM = { dashboard: 'dashboard.view', attendance: 'attendance.view', activities: 'activities.view', students: 'students.view', allstudents: 'students.view', classes: 'classes.manage', reports: 'reports.view', tools: 'tools.view', excuses: 'excuses.view', register: 'register.view', data: 'data.view', logs: 'logs.view', users: 'users.manage', roles: 'roles.manage' };
 const ACT_PERM = {
   'new-class': 'classes.manage', 'rename-class': 'classes.manage', 'delete-class': 'classes.manage',
   'act-new': 'activities.create', 'act-new-here': 'activities.create', 'act-edit': 'activities.edit', 'act-del': 'activities.delete', 'sess-new': 'activities.edit', 'sess-edit': 'activities.edit', 'sess-del': 'activities.edit',
@@ -361,6 +362,7 @@ const ACT_PERM = {
   'photo-pick': 'students.photo', 'photo-del': 'students.photo',
   'tool-gsave': 'tools.save', 'tool-gdel': 'tools.save', 'tool-merge': 'students.delete',
   'tool-tpl-new': 'tools.save', 'tool-tpl-update': 'tools.save', 'tool-tpl-rename': 'tools.save', 'tool-tpl-del': 'tools.save',
+  'tool-excuse-review': 'excuses.decide', 'tool-unexcused-reminder': 'students.access',
   'backup-create': 'data.backup', 'backup-download': 'data.backup', 'backup-restore': 'data.restore', 'log-undo': 'logs.undo', 'log-clear': 'logs.clear', 'log-clear-do': 'logs.clear',
 };
 function applyPerms() {
@@ -398,9 +400,29 @@ function renderSide() {
     ${has ? `<div class="class-box"><div class="lbl">Komitetas</div>
       <select id="classSelect" aria-label="Komitetas">${state.classes.map((c) => `<option value="${c.id}" ${c.id === state.currentClassId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
       <div class="class-links"><button class="link-btn" data-act="new-class">+ Nauja</button><button class="link-btn" data-act="rename-class">Pervadinti</button><button class="link-btn danger" data-act="delete-class">Ištrinti</button></div></div>` : ''}
-    <nav class="nav">${NAV.filter(([k]) => Auth.can(VIEW_PERM[k])).map(([k, l, ic]) => `<button class="${view === k ? 'active' : ''}" data-act="tab" data-view="${k}">${ic}<span>${l}</span></button>`).join('')}</nav>
+    <nav class="nav">${NAV.filter(([k]) => Auth.can(VIEW_PERM[k])).map(([k, l, ic]) => `<button class="${view === k ? 'active' : ''}" data-act="tab" data-view="${k}">${ic}<span>${l}</span>${k === 'excuses' ? `<small class="nav-count" id="excuseCount" ${pendingExcuses ? '' : 'hidden'}>${pendingExcuses}</small>` : ''}</button>`).join('')}</nav>
     <div class="side-foot">${Auth.userChip()}<button class="btn small" data-act="theme" aria-label="Keisti temą">${dark ? ICON.sun : ICON.moon}<span class="hide-sm">${dark ? 'Šviesi' : 'Tamsi'} tema</span></button></div>`;
   gsearchResults();
+}
+async function pollExcuses() {
+  const u = Auth.user();
+  if (!u || u.mustChange || !Auth.can('excuses.view')) {
+    excusePollSince = null; excusePollUser = ''; pendingExcuses = 0;
+    return;
+  }
+  if (excusePollBusy || Date.now() - excusePollAt < 15000) return;
+  if (excusePollUser !== u.id) { excusePollUser = u.id; excusePollSince = null; pendingExcuses = 0; }
+  excusePollBusy = true; excusePollAt = Date.now();
+  try {
+    const r = await api('/api/student', { action: 'excuse-notifications', since: excusePollSince });
+    excusePollSince = r.checkedAt;
+    pendingExcuses = r.pendingCount;
+    const badge = document.getElementById('excuseCount');
+    if (badge) { badge.textContent = pendingExcuses; badge.hidden = !pendingExcuses; }
+    if (r.notifyApp) (r.newExcuses || []).forEach((x) => toast(`Naujas mokinio pasiteisinimas: ${x.name} · ${x.d}`));
+  } catch (e) {
+    if (e.status !== 401 && e.status !== 403) console.error('excuse notifications', e);
+  } finally { excusePollBusy = false; }
 }
 
 function head(title, sub, actions) {
@@ -410,6 +432,7 @@ function head(title, sub, actions) {
 function render() {
   if (!Auth.user()) { Auth.renderAuth(); return; }
   if (Auth.user().mustChange) { Auth.renderForceChange(); return; }
+  pollExcuses();
   document.body.classList.remove('auth-mode');
   { const sk = Auth.user().skin || 'ink'; if (document.documentElement.dataset.skin !== sk) applySkin(sk); }
   if (!Auth.can(VIEW_PERM[view])) {
@@ -428,13 +451,13 @@ function render() {
 function renderInner() {
   const y = window.scrollY;
   renderSide();
-  if (!state.classes.length && !['data', 'logs', 'users', 'roles', 'classes'].includes(view)) {
+  if (!state.classes.length && !['data', 'logs', 'users', 'roles', 'classes', 'excuses'].includes(view)) {
     app.innerHTML = `<div class="card empty"><div class="big">${svg('<path d="M20 6 9 17l-5-5"/>', 30)}</div><h2>Sveiki atvykę į Lankomumo žurnalą</h2>
       <p>${Auth.can('classes.manage') ? 'Sukurkite pirmą komitetą, tada pridėkite mokinius po vieną arba importuokite visą sąrašą per kelias sekundes.' : 'Jums dar nepriskirtas nė vienas komitetas. Kreipkitės į administratorių.'}</p>
       <button class="btn primary" data-act="new-class">${ICON.plus} Sukurti komitetą</button></div>`;
     return;
   }
-  ({ dashboard: renderDashboard, students: renderStudents, allstudents: renderAllStudents, attendance: renderAttendance, activities: Acts.render, tools: Tools.render, register: Reg.render, reports: renderReports, data: renderData, logs: Logs.render, classes: renderClasses, users: Auth.renderUsers, roles: Auth.renderRoles })[view]();
+  ({ dashboard: renderDashboard, students: renderStudents, allstudents: renderAllStudents, attendance: renderAttendance, activities: Acts.render, tools: Tools.render, excuses: Tools.renderExcuses, register: Reg.render, reports: renderReports, data: renderData, logs: Logs.render, classes: renderClasses, users: Auth.renderUsers, roles: Auth.renderRoles })[view]();
   window.scrollTo(0, y);
 }
 
@@ -1171,3 +1194,4 @@ document.addEventListener('drop', (e) => {
 
 applyTheme();
 Auth.init().then((ok) => { if (ok) render(); });
+setInterval(pollExcuses, 20000);
