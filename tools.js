@@ -3,7 +3,7 @@
    Čia taip pat yra kalendoriaus kortelė (Tools.calendar), kurią rodo „Apžvalga“.
    Naudoja app.js / auth.js / activities.js funkcijas (state, classStudents, stats, Acts, api, head, esc, toast...). */
 const Tools = (() => {
-  const TABS = [['groups', 'Grupių skirstymas'], ['draw', 'Atsitiktinis mokinys'], ['lists', 'Sąrašai spausdinimui'], ['docs', 'Dokumentai'], ['risk', 'Rizikos sąrašas'], ['mail', 'Laiškai'], ['access', 'Mokinių prieiga'], ['dupes', 'Dublikatai']];
+  const TABS = [['groups', 'Grupių skirstymas'], ['draw', 'Atsitiktinis mokinys'], ['lists', 'Sąrašai spausdinimui'], ['docs', 'Dokumentai'], ['risk', 'Rizikos sąrašas'], ['mail', 'Laiškai'], ['access', 'Mokinių prieiga'], ['excuses', 'Pasiteisinimai'], ['dupes', 'Dublikatai']];
   const IGN_KEY = 'attendance-dupe-ignore';
   const loadIgn = () => { try { return new Set(JSON.parse(localStorage.getItem(IGN_KEY) || '[]')); } catch (e) { return new Set(); } };
 
@@ -16,10 +16,11 @@ const Tools = (() => {
   const X = { fuzzy: false, ignore: loadIgn() };
   const C = { m: '', mode: 'com' };
   const M = { onlyRisk: false, to: 'student', tplId: '', subject: '', body: '', test: '', busy: false, status: '', bad: false };
-  const A = { codes: null, st: 'idle', resend: false, busy: false, status: '', bad: false };
+  const A = { codes: null, st: 'idle', resend: false, allClasses: false, busy: false, status: '', bad: false };
+  const E = { rows: null, st: 'idle', filter: 'pending', busy: false };
   const ACC_CHUNK = 10;
   const F = { reg: true, printNr: true, doc: 'join', date: '', blank: false, edit: false, editDoc: 'join', draft: {}, org: null, busy: false };
-  const OBJ = { S, G, D, L, R, X, C, M, A, F };
+  const OBJ = { S, G, D, L, R, X, C, M, A, E, F };
   let saved = null, savedSt = 'idle', savedErr = '', tpls = [];
   let mailTpls = null, mailTplSt = 'idle', mailFirst = null;
 
@@ -517,7 +518,7 @@ const Tools = (() => {
   }
   const showCode = (c) => (c ? c.slice(0, 4) + '-' + c.slice(4) : '');
   const hasCode = (x) => !!(x.code && x.code.code);
-  const accessList = () => pool().map((s) => ({ s, email: String(s.email || '').trim(), code: (A.codes || {})[s.id] || null }));
+  const accessList = () => (A.allClasses ? state.students : pool()).map((s) => ({ s, email: String(s.email || '').trim(), code: (A.codes || {})[s.id] || null }));
   /* kam kurti kodus: tiems, kurie jų neturi (arba visiems, jei pažymėta „kurti naujus“) */
   const createTargets = () => accessList().filter((x) => A.resend || !hasCode(x));
   /* kam siųsti laišką: turintiems el. paštą ir (nauji arba pažymėta „kurti naujus“) */
@@ -536,13 +537,14 @@ const Tools = (() => {
     }).join('');
     return srcBox() + `<div class="card no-print"><h2>Mokinių prieiga prie savo lankomumo</h2>
       <p class="sub">Kiekvienas mokinys gauna asmeninį 8 simbolių kodą. Su juo (be el. pašto) jis prisijungia pagrindiniame puslapyje skiltyje „Aš mokinys“ ir mato tik savo lankomumą, komitetus, artimiausias veiklas ir kas jam pažymėjo. Kodą galite išsiųsti laišku arba tiesiog parodyti ar išspausdinti – jis matomas lentelėje. Kodas galioja 90 dienų, naujas kodas pakeičia seną.</p>
+      <label class="check"><input type="checkbox" data-tool="A.allClasses" ${A.allClasses ? 'checked' : ''}> Rodyti visų man prieinamų komitetų mokinius</label>
       <div class="tool-opts"><label class="check"><input type="checkbox" data-tool="A.resend" ${A.resend ? 'checked' : ''}> Kurti naujus ir tiems, kurie jau turi kodą (senas nebegalios)</label></div>
       <p style="margin:10px 0 0"><b>Be kodo / bus sukurta: ${cT.length}</b> <span class="muted">· jau turi kodą: ${withCode}${legacy ? ` · reikia sukurti iš naujo: ${legacy}` : ''} · gaus laišką: ${mT.length}</span></p>
       <div class="actions" style="margin-top:12px;flex-wrap:wrap"><button class="btn primary" data-act="tool-access-create" ${cT.length && !A.busy ? '' : 'disabled'}>Sukurti kodus: ${cT.length}</button>
       <button class="btn" data-act="tool-access-send" ${mT.length && !A.busy ? '' : 'disabled'}>✉ Sukurti ir išsiųsti laišku: ${mT.length}</button>
       <button class="btn" data-act="tool-access-csv" ${withCode ? '' : 'disabled'}>CSV su kodais</button>
       <button class="btn small" data-act="tool-print" data-t="access" ${withCode ? '' : 'disabled'}>${ICON.print} Spausdinti</button>
-      <span class="spacer"></span><button class="btn danger" data-act="tool-access-revoke" ${withCode && !A.busy ? '' : 'disabled'}>Atšaukti prieigą (${withCode})</button></div>
+      <span class="spacer"></span><button class="btn danger" data-act="tool-access-revoke-all" ${A.busy ? 'disabled' : ''}>Atšaukti VISŲ man prieinamų mokinių kodus</button></div>
       <div id="aStatus" class="muted" style="margin-top:10px;min-height:1.2em${A.bad ? ';color:var(--danger, #c0392b)' : ''}">${A.status}</div></div>
       <div class="print-only print-title"><h2>Mokinių prisijungimo kodai – ${esc(comName(cid()))}</h2><p>Kodas įvedamas pagrindiniame puslapyje, skiltyje „Aš mokinys“. Nesidalinkite juo su kitais.</p></div>
       <div class="card"><h2>Mokiniai: ${list.length}</h2>${list.length ? `<div class="table-wrap"><table><thead><tr><th>Mokinys</th><th class="num">Kodas</th><th class="hide-sm">El. paštas</th><th class="num">Būsena</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="muted">Mokinių nėra.</p>'}</div>`;
@@ -579,14 +581,54 @@ const Tools = (() => {
     logClient('export-tool', 'mokiniu-kodai');
     download(`mokiniu-kodai-${today()}.csv`, [['Mokinys', 'Klasė', 'Kodas'].map(csvCell).join(','), ...rows.map((x) => [displayName(x.s), x.s.grade || '', showCode(x.code.code)].map(csvCell).join(','))].join('\n'));
   }
-  async function accessRevoke() {
-    const ids = accessList().filter((x) => x.code).map((x) => x.s.id);
-    if (!ids.length) return;
-    const ok = await UI.confirm(`Atšaukti prieigą ${ids.length} mokiniams? Jų kodai nustos veikti.`, { title: 'Atšaukti prieigą', okText: 'Atšaukti prieigą', danger: true });
+  async function accessRevokeAll() {
+    const ok = await UI.confirm('Atšaukti visų mokinių, kurių komitetus galite pasiekti, prisijungimo kodus? Esamos mokinių sesijos taip pat nebegalios.', { title: 'Atšaukti visus kodus', okText: 'Atšaukti visus kodus', danger: true });
     if (!ok) return;
-    try { const r = await api('/api/student', { action: 'revoke', ids }); A.status = `Prieiga atšaukta: ${r.revoked}`; A.bad = false; toast('Prieiga atšaukta'); }
+    try { const r = await api('/api/student', { action: 'revoke-all' }); A.status = `Atšaukta kodų: ${r.revoked}`; A.bad = false; toast(`Atšaukta mokinių kodų: ${r.revoked}`); }
     catch (e) { toast(e.message); }
     A.codes = null; A.st = 'idle'; render();
+  }
+
+  /* ---------- mokinių pasiteisinimų peržiūra ---------- */
+  function loadExcuses() {
+    E.st = 'loading';
+    api('/api/student', { action: 'excuses' }).then((r) => { E.rows = r.excuses || []; }).catch((e) => { E.rows = []; toast(e.message); })
+      .finally(() => { E.st = 'ready'; if (view === 'tools' && tab === 'excuses') render(); });
+  }
+  const excuseStatus = (s) => s === 'approved' ? ['Patvirtinta', 'good'] : s === 'rejected' ? ['Atmesta', 'low'] : ['Laukiama', 'mid'];
+  function renderExcuses() {
+    if (!Auth.can('students.access')) return '<div class="card"><p class="muted">Šiai skilčiai reikia leidimo „Išduoti mokiniams prisijungimo kodus“ (rolių puslapyje).</p></div>';
+    if (E.rows === null && E.st === 'idle') loadExcuses();
+    const all = E.rows || [], rows = all.filter((x) => E.filter === 'all' || x.status === E.filter);
+    const list = rows.map((x) => {
+      const [label, cls] = excuseStatus(x.status);
+      const by = x.reviewer ? `<small>${x.status === 'approved' ? 'Patvirtino' : 'Atmetė'} ${esc(x.reviewer)}${x.decidedAt ? ` · ${esc(dateLt(x.decidedAt))}` : ''}</small>` : '';
+      return `<tr><td class="nowrap">${esc(x.d)}</td><td><div class="who">${avatar({ id: x.studentId, first: x.first, last: x.last })}<div><b>${esc([x.first, x.last].filter(Boolean).join(' '))}</b>${x.grade ? `<small>${esc(x.grade)} kl.</small>` : ''}</div></div></td>
+        <td>${esc(x.className)}</td><td style="white-space:pre-wrap">${esc(x.reason)}${x.status === 'rejected' && x.decisionReason ? `<small><b>Atmetimo priežastis:</b> ${esc(x.decisionReason)}</small>` : ''}${by}</td>
+        <td><span class="rate ${cls}">${label}</span></td><td class="row-actions">${x.status === 'pending' ? `<button class="btn small primary" data-act="tool-excuse-review" data-id="${esc(x.id)}" data-decision="approve">Patvirtinti</button> <button class="btn small danger" data-act="tool-excuse-review" data-id="${esc(x.id)}" data-decision="reject">Atmesti</button>` : ''}</td></tr>`;
+    }).join('');
+    return `<div class="card no-print"><h2>Mokinių pasiteisinimai</h2><p class="sub">Peržiūrėkite mokinių pateiktas praleidimų priežastis. Patvirtinus, lankomumo žyma pakeičiama į „Pateisinta“. Atmetant būtina nurodyti priežastį; mokinys matys ją ir sprendimą priėmusio asmens vardą.</p>
+      <label>Rodyti<select id="excuseFilter"><option value="pending" ${E.filter === 'pending' ? 'selected' : ''}>Laukiančius</option><option value="approved" ${E.filter === 'approved' ? 'selected' : ''}>Patvirtintus</option><option value="rejected" ${E.filter === 'rejected' ? 'selected' : ''}>Atmestus</option><option value="all" ${E.filter === 'all' ? 'selected' : ''}>Visus</option></select></label>
+      <p class="muted">${E.st === 'loading' ? 'Kraunama…' : `Rodoma ${rows.length} iš ${all.length}`}</p></div>
+      <div class="card">${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Data</th><th>Mokinys</th><th>Komitetas</th><th>Priežastis</th><th>Būsena</th><th></th></tr></thead><tbody>${list}</tbody></table></div>` : `<p class="muted">${E.st === 'loading' ? 'Kraunama…' : 'Pasiteisinimų nėra.'}</p>`}</div>`;
+  }
+  async function reviewExcuse(id, decision) {
+    if (E.busy) return;
+    let reason = '';
+    if (decision === 'approve') {
+      const ok = await UI.confirm('Patvirtinti mokinio pasiteisinimą ir pakeisti lankomumo žymą į „Pateisinta“?', { title: 'Patvirtinti pasiteisinimą', okText: 'Patvirtinti' });
+      if (!ok) return;
+    } else {
+      reason = await UI.prompt('Atmesti pasiteisinimą', '', { label: 'Atmetimo priežastis', placeholder: 'Paaiškinkite mokiniui sprendimą', max: 500, required: true, okText: 'Atmesti' });
+      if (!reason) return;
+    }
+    E.busy = true;
+    try {
+      await api('/api/student', { action: 'excuse-decision', id, decision, reason });
+      toast(decision === 'approve' ? 'Pasiteisinimas patvirtintas' : 'Pasiteisinimas atmestas');
+      E.rows = null; E.st = 'idle';
+    } catch (e) { toast(e.message); }
+    E.busy = false; render();
   }
 
   /* ---------- kalendorius (rodomas „Apžvalgoje“) ---------- */
@@ -701,9 +743,9 @@ const Tools = (() => {
 
   /* ---------- puslapis ---------- */
   function renderPage() {
-    const tabs = TABS.filter(([k]) => (k !== 'mail' || Auth.can('tools.save') || Auth.can('tools.view')) && (k !== 'access' || Auth.can('students.access')));
+    const tabs = TABS.filter(([k]) => (k !== 'mail' || Auth.can('tools.save') || Auth.can('tools.view')) && (k !== 'access' && k !== 'excuses' || Auth.can('students.access')));
     if (!tabs.some(([k]) => k === tab)) tab = 'groups';
-    const body = { groups: renderGroups, draw: renderDraw, lists: renderLists, risk: renderRisk, mail: renderMail, access: renderAccess, dupes: renderDupes, docs: renderDocs }[tab]();
+    const body = { groups: renderGroups, draw: renderDraw, lists: renderLists, risk: renderRisk, mail: renderMail, access: renderAccess, excuses: renderExcuses, dupes: renderDupes, docs: renderDocs }[tab]();
     app.innerHTML = `<div class="no-print">${head('Įrankiai', esc(curClass().name))}</div>` +
       `<div class="tool-tabs no-print">${tabs.map(([k, l]) => `<button class="btn ${tab === k ? 'primary' : ''}" data-act="tool-tab" data-t="${k}">${l}</button>`).join('')}</div>` + body;
   }
@@ -811,7 +853,8 @@ const Tools = (() => {
       case 'tool-access-create': accessIssue(false); return true;
       case 'tool-access-send': accessIssue(true); return true;
       case 'tool-access-csv': accessCsv(); return true;
-      case 'tool-access-revoke': accessRevoke(); return true;
+      case 'tool-access-revoke-all': accessRevokeAll(); return true;
+      case 'tool-excuse-review': reviewExcuse(el.dataset.id, el.dataset.decision); return true;
       case 'tool-mtpl-new':
         UI.prompt('Naujas laiško šablonas', (curPreset() && !isSavedPreset(curPreset()) ? curPreset().name : M.subject.trim()), { label: 'Šablono pavadinimas', okText: 'Išsaugoti', max: 120 }).then((name) => { if (name) mailSaveTpl('', name); });
         return true;
@@ -838,6 +881,7 @@ const Tools = (() => {
   /* Valdymo laukai: data-tool="Objektas.raktas" – reikšmė įrašoma ir puslapis perpiešiamas. */
   document.addEventListener('change', (ev) => {
     const t = ev.target;
+    if (t.id === 'excuseFilter') { E.filter = t.value; render(); return; }
     if (t.dataset && t.dataset.tx !== undefined) { if (t.checked) S.excl.delete(t.dataset.tx); else S.excl.add(t.dataset.tx); pickCount(); return; }
     if (t.dataset && t.dataset.lcol !== undefined) {
       const c = L.cols[Number(t.dataset.lcol)];
@@ -866,7 +910,7 @@ const Tools = (() => {
   document.addEventListener('toggle', (ev) => { if (ev.target.classList && ev.target.classList.contains('tool-pick')) S.pickOpen = ev.target.open; }, true);
 
   function reset(hard) {
-    saved = null; savedSt = 'idle'; savedErr = ''; tpls = []; mailTpls = null; mailTplSt = 'idle'; A.codes = null; A.st = 'idle';
+    saved = null; savedSt = 'idle'; savedErr = ''; tpls = []; mailTpls = null; mailTplSt = 'idle'; A.codes = null; A.st = 'idle'; E.rows = null; E.st = 'idle';
     if (hard) { G.res = null; D.drawn = []; D.hist = []; D.last = []; S.excl.clear(); S.src = 'all'; S.grade = ''; F.edit = false; F.draft = {}; L.tpl = ''; M.tplId = ''; M.subject = ''; M.body = ''; M.status = ''; M.bad = false; M.onlyRisk = false; M.to = 'student'; }
   }
 

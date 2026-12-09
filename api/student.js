@@ -4,11 +4,12 @@
    Kodas = 8 simboliai (XXXX-XXXX), unikalus, prisijungiama tik su juo. Galioja 90 dienų, naujas kodas pakeičia seną.
    DB saugoma paieškos maiša ir užšifruotas kodas (kad leidimą turintis darbuotojas galėtų jį pamatyti). */
 import crypto from 'node:crypto';
-import { db, handler, HttpError, getUser, requirePerm, str, logEvent, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, readStudentSid } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, str, logEvent, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, readStudentSid, newId } from '../lib/server.js';
 import { transport, sendMail } from '../lib/mail.js';
 
 const EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_BATCH = 15; /* su laiškais */
 const MAX_CREATE = 100; /* tik kodų sukūrimas, be laiškų */
 const MAX_PHOTO = 120000; /* simboliais (base64), ~90 KB; naršyklė sumažina iki 256×256 */
@@ -45,7 +46,7 @@ async function myData(sql, sid) {
   if (!ok) return null;
   const [s] = await sql`SELECT first_name AS first, last_name AS last, grade FROM students WHERE id = ${sid}`;
   if (!s) return null;
-  const [coms, recs, arecs, upcoming, [{ today }], photo] = await Promise.all([
+  const [coms, recs, arecs, upcoming, absences, excuses, [{ today }], photo] = await Promise.all([
     sql`SELECT c.id, c.name FROM student_classes sc JOIN classes c ON c.id = sc.class_id WHERE sc.student_id = ${sid}`,
     sql`SELECT r.class_id AS c, r.d, r.s, COALESCE(NULLIF(u.name, ''), r.by_name) AS by, r.by_id AS "byId", r.marked_at AS at FROM records r LEFT JOIN users u ON u.id = r.by_id WHERE r.student_id = ${sid} AND r.s <> ''
         AND r.class_id IN (SELECT class_id FROM student_classes WHERE student_id = ${sid})`,
@@ -59,6 +60,17 @@ async function myData(sql, sid) {
           AND (NOT EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = a.id)
                OR EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = a.id AND x.student_id = ${sid}))
         ORDER BY ses.d, ses.t_from LIMIT 8`,
+    sql`SELECT r.class_id AS "classId", c.name AS "className", r.d FROM records r
+        JOIN classes c ON c.id = r.class_id
+        WHERE r.student_id = ${sid} AND r.s = 'A'
+          AND r.class_id IN (SELECT class_id FROM student_classes WHERE student_id = ${sid})
+        ORDER BY r.d DESC LIMIT 200`,
+    sql`SELECT e.id, e.class_id AS "classId", c.name AS "className", e.d, e.reason, e.status,
+          e.created_at AS "createdAt", e.decided_at AS "decidedAt",
+          COALESCE(NULLIF(u.name, ''), e.decided_by_name) AS reviewer, e.decision_reason AS "decisionReason"
+        FROM student_excuses e JOIN classes c ON c.id = e.class_id
+        LEFT JOIN users u ON u.id = e.decided_by
+        WHERE e.student_id = ${sid} ORDER BY e.created_at DESC LIMIT 100`,
     sql`SELECT (now() AT TIME ZONE 'Europe/Vilnius')::date::text AS today`,
     sql`SELECT extract(epoch FROM updated_at)::bigint AS t FROM student_photos WHERE student_id = ${sid}`,
   ]);
@@ -89,7 +101,7 @@ async function myData(sql, sid) {
     name: [s.first, s.last].filter(Boolean).join(' '), grade: s.grade || '', today,
     total, committees, streak,
     risk: { low: total.rate != null && total.rate < RISK_RATE && den >= RISK_MIN, streak: streak >= RISK_STREAK ? streak : 0, limit: RISK_RATE },
-    history: shown, markers: Object.fromEntries(mph.map((r) => [r.id, Number(r.t)])), upcoming,
+    history: shown, markers: Object.fromEntries(mph.map((r) => [r.id, Number(r.t)])), upcoming, absences, excuses,
   };
 }
 
@@ -121,6 +133,84 @@ export default handler(async (req, res, body) => {
     case 'logout':
       res.setHeader('Set-Cookie', clearStudentCookie());
       return { ok: true };
+
+    case 'excuse-submit': {
+      const sid = readStudentSid(req);
+      if (!sid) throw new HttpError(401, 'Prisijunkite mokinio kodu, kad pateiktumėte pasiteisinimą.');
+      const [active] = await sql`SELECT 1 AS x FROM student_codes
+        WHERE student_id = ${sid} AND created_at > now() - interval '90 days'`;
+      if (!active) throw new HttpError(401, 'Mokinio prisijungimo kodas nebegalioja.');
+      const classId = str(body.classId, 40), d = str(body.d, 10), reason = str(body.reason, 1000);
+      if (!ID_RE.test(classId) || !DATE_RE.test(d) || Number.isNaN(Date.parse(d + 'T00:00:00Z')) || new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) !== d) {
+        throw new HttpError(400, 'Pasirinkite tinkamą praleidimo datą.');
+      }
+      if (!reason) throw new HttpError(400, 'Parašykite pasiteisinimo priežastį.');
+      const [absence] = await sql`SELECT 1 AS x FROM records r JOIN student_classes sc ON sc.student_id = r.student_id AND sc.class_id = r.class_id
+        WHERE r.student_id = ${sid} AND r.class_id = ${classId} AND r.d = ${d} AND r.s = 'A'`;
+      if (!absence) throw new HttpError(400, 'Pasiteisinti galima tik jau pažymėtą praleidimą.');
+      try {
+        const [request] = await sql`INSERT INTO student_excuses (id, student_id, class_id, d, reason)
+          VALUES (${newId('e')}, ${sid}, ${classId}, ${d}, ${reason}) RETURNING id`;
+        return { ok: true, id: request.id };
+      } catch (e) {
+        if (/duplicate key|unique/i.test(String(e.message))) throw new HttpError(409, 'Šiai dienai jau pateiktas laukiantis pasiteisinimas.');
+        throw e;
+      }
+    }
+
+    case 'excuses': {
+      const me = await getUser(req); requirePerm(me, 'students.access');
+      const scope = me.classIds, status = str(body.status, 16);
+      if (status && !['pending', 'approved', 'rejected'].includes(status)) throw new HttpError(400, 'Netinkamas būsenos filtras.');
+      const rows = await sql`SELECT e.id, e.student_id AS "studentId", s.first_name AS first, s.last_name AS last,
+          s.grade, e.class_id AS "classId", c.name AS "className", e.d, e.reason, e.status,
+          e.created_at AS "createdAt", e.decided_at AS "decidedAt",
+          COALESCE(NULLIF(u.name, ''), e.decided_by_name) AS reviewer, e.decision_reason AS "decisionReason"
+        FROM student_excuses e JOIN students s ON s.id = e.student_id JOIN classes c ON c.id = e.class_id
+        LEFT JOIN users u ON u.id = e.decided_by
+        WHERE (${scope}::text[] IS NULL OR e.class_id = ANY(${scope}::text[]))
+          AND (${status}::text = '' OR e.status = ${status})
+        ORDER BY CASE WHEN e.status = 'pending' THEN 0 ELSE 1 END, e.d DESC, e.created_at DESC LIMIT 500`;
+      return { excuses: rows };
+    }
+
+    case 'excuse-decision': {
+      const me = await getUser(req); requirePerm(me, 'students.access');
+      const id = str(body.id, 40), decision = str(body.decision, 16), reason = str(body.reason, 500);
+      if (!ID_RE.test(id) || !['approve', 'reject'].includes(decision)) throw new HttpError(400, 'Netinkamas pasiteisinimas.');
+      if (decision === 'reject' && !reason) throw new HttpError(400, 'Atmetant parašykite atmetimo priežastį.');
+      const scope = me.classIds;
+      let result;
+      if (decision === 'approve') {
+        [result] = await sql`WITH pending AS MATERIALIZED (
+            SELECT id, student_id, class_id, d, reason FROM student_excuses
+            WHERE id = ${id} AND status = 'pending'
+              AND (${scope}::text[] IS NULL OR class_id = ANY(${scope}::text[]))
+            FOR UPDATE
+          ), changed AS (
+            UPDATE records r SET s = 'E', n = p.reason, by_name = ${me.name}, by_id = ${me.id}, marked_at = now()
+            FROM pending p WHERE r.student_id = p.student_id AND r.class_id = p.class_id AND r.d = p.d AND r.s = 'A'
+            RETURNING r.student_id
+          ), decided AS (
+            UPDATE student_excuses e SET status = 'approved', decided_at = now(), decided_by = ${me.id},
+              decided_by_name = ${me.name}, decision_reason = ''
+            FROM pending p WHERE e.id = p.id AND e.status = 'pending' AND EXISTS (SELECT 1 FROM changed)
+            RETURNING e.id, e.student_id, e.class_id, e.d
+          ) SELECT * FROM decided`;
+      } else {
+        [result] = await sql`UPDATE student_excuses SET status = 'rejected', decided_at = now(), decided_by = ${me.id},
+            decided_by_name = ${me.name}, decision_reason = ${reason}
+          WHERE id = ${id} AND status = 'pending'
+            AND (${scope}::text[] IS NULL OR class_id = ANY(${scope}::text[]))
+          RETURNING id, student_id, class_id, d`;
+      }
+      if (!result) throw new HttpError(409, decision === 'approve'
+        ? 'Pasiteisinimas jau apdorotas arba lankomumo įrašas nebežymi praleidimo.'
+        : 'Pasiteisinimas jau apdorotas arba jo nėra.');
+      await logEvent(sql, me, 'students', `Pasiteisinimas ${decision === 'approve' ? 'patvirtintas' : 'atmestas'} · ${result.d}`,
+        [decision === 'approve' ? 'Pažymėta kaip pateisinta' : `Atmetimo priežastis: ${reason}`]);
+      return { ok: true };
+    }
 
     /* ----- darbuotojai, turintys leidimą ----- */
     case 'status': {
@@ -200,6 +290,16 @@ export default handler(async (req, res, body) => {
       const gone = await sql`DELETE FROM student_codes c WHERE c.student_id = ANY(${ids}::text[]) AND (${scope}::text[] IS NULL OR EXISTS
         (SELECT 1 FROM student_classes sc WHERE sc.student_id = c.student_id AND sc.class_id = ANY(${scope}::text[]))) RETURNING c.student_id`;
       if (gone.length) await logEvent(sql, me, 'email', `Atšaukta mokinių prieiga: ${gone.length}`);
+      return { ok: true, revoked: gone.length };
+    }
+
+    case 'revoke-all': {
+      const me = await getUser(req); requirePerm(me, 'students.access');
+      const scope = me.classIds;
+      const gone = await sql`DELETE FROM student_codes c WHERE (${scope}::text[] IS NULL OR EXISTS
+        (SELECT 1 FROM student_classes sc WHERE sc.student_id = c.student_id AND sc.class_id = ANY(${scope}::text[])))
+        RETURNING c.student_id`;
+      if (gone.length) await logEvent(sql, me, 'email', `Atšaukta visų mokinių prisijungimo kodų: ${gone.length}`);
       return { ok: true, revoked: gone.length };
     }
 
