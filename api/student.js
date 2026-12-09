@@ -1,10 +1,6 @@
-/* Mokinių prieiga.
-   Mokiniai (be paskyros):  GET → mano duomenys · POST login {code} · POST logout
-   Darbuotojai (leidimas students.access):  POST status (su kodais) · issue {ids, send} (sukuria kodą, nebūtinai išsiunčia laišku) · revoke {ids}
-   Kodas = 8 simboliai (XXXX-XXXX), unikalus, prisijungiama tik su juo. Galioja 90 dienų, naujas kodas pakeičia seną.
-   DB saugoma paieškos maiša ir užšifruotas kodas (kad leidimą turintis darbuotojas galėtų jį pamatyti). */
+/* Mokinių paskyros: prisijungiama vartotojo vardu ir slaptažodžiu; išduotas kodas naudojamas vieną kartą paskyrai sukurti arba slaptažodžiui atkurti. */
 import crypto from 'node:crypto';
-import { db, handler, HttpError, getUser, requirePerm, str, logEvent, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, readStudentSid, newId } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, str, logEvent, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE } from '../lib/server.js';
 import { transport, sendMail } from '../lib/mail.js';
 
 const EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
@@ -42,8 +38,6 @@ async function failFor(sql, key, limit) {
 const rateOf = (t) => { const den = t.P + t.L + t.A; return den ? Math.round(((t.P + t.L) / den) * 100) : null; };
 
 async function myData(sql, sid) {
-  const [ok] = await sql`SELECT 1 AS x FROM student_codes WHERE student_id = ${sid} AND created_at > now() - interval '90 days'`;
-  if (!ok) return null;
   const [s] = await sql`SELECT first_name AS first, last_name AS last, grade FROM students WHERE id = ${sid}`;
   if (!s) return null;
   const [coms, recs, arecs, upcoming, absences, excuses, [{ today }], photo] = await Promise.all([
@@ -110,23 +104,74 @@ export default handler(async (req, res, body) => {
 
   /* ----- mokinys: savo duomenys ----- */
   if (req.method === 'GET') {
-    const sid = readStudentSid(req);
+    const sid = await studentIdFor(sql, req);
     return { student: sid ? await myData(sql, sid) : null };
   }
 
   switch (body.action) {
     case 'login': {
-      const code = normCode(body.code);
+      const username = str(body.username, 40).toLowerCase(), pw = String(body.password || '');
+      if (pw.length > 128) throw new HttpError(400, 'Slaptažodis negali būti ilgesnis nei 128 simboliai.');
+      const kU = 'student:' + username, kI = 'ip:' + ipOf(req), keys = [kU, kI];
+      await lockedFor(sql, keys);
+      const [account] = await sql`SELECT a.student_id AS id, a.pw, a.active, a.session_version AS version,
+          s.first_name AS first, s.last_name AS last
+        FROM student_accounts a JOIN students s ON s.id = a.student_id
+        WHERE a.username = ${username}
+          AND NOT EXISTS (SELECT 1 FROM student_codes c WHERE c.student_id = a.student_id)`;
+      const ok = await checkPw(pw, account ? account.pw : DUMMY_PW);
+      if (!account || !account.active || !ok) {
+        await failFor(sql, kU, 5);
+        await failFor(sql, kI, 20);
+        throw new HttpError(401, 'Neteisingas vartotojo vardas arba slaptažodis. Jei pamiršote slaptažodį, naudokite administratoriaus išduotą atkūrimo kodą.');
+      }
+      await sql`DELETE FROM login_attempts WHERE key = ANY(${keys}::text[])`;
+      res.setHeader('Set-Cookie', studentCookie(account.id, Number(account.version)));
+      await logEvent(sql, { id: account.id, name: [account.first, account.last].filter(Boolean).join(' ') }, 'auth', 'Mokinys prisijungė');
+      return { ok: true };
+    }
+
+    case 'setup': {
+      const code = normCode(body.code), usernameInput = str(body.username, 40).toLowerCase(), pw = String(body.password || '');
       if (code.length !== 8) throw new HttpError(400, 'Įveskite 8 simbolių kodą.');
+      if (pw.length > 128) throw new HttpError(400, 'Slaptažodis negali būti ilgesnis nei 128 simboliai.');
       const kI = 'ip:' + ipOf(req);
       await lockedFor(sql, [kI]);
-      const [hit] = await sql`SELECT student_id AS id FROM student_codes WHERE code_hash = ${codeLookup(code)} AND created_at > now() - interval '90 days'`;
+      const lookup = codeLookup(code);
+      const [hit] = await sql`SELECT c.student_id AS id, a.username, s.first_name AS first, s.last_name AS last, s.email
+        FROM student_codes c JOIN students s ON s.id = c.student_id
+        LEFT JOIN student_accounts a ON a.student_id = c.student_id
+        WHERE c.code_hash = ${lookup} AND c.created_at > now() - interval '90 days'`;
       if (!hit) {
         await failFor(sql, kI, 20);
-        throw new HttpError(401, 'Neteisingas kodas. Kodą gausite iš tarybos administratoriaus.');
+        throw new HttpError(401, 'Neteisingas arba nebegaliojantis kodas. Paprašykite administratoriaus išduoti naują.');
       }
-      await sql`DELETE FROM login_attempts WHERE key = ${kI}`;
-      res.setHeader('Set-Cookie', studentCookie(hit.id));
+      const username = usernameInput || hit.username || '';
+      if (!USERNAME_RE.test(username)) throw new HttpError(400, 'Vartotojo vardas turi būti 3–40 simbolių, be tarpų.');
+      if (!pw) throw new HttpError(400, 'Įveskite naują slaptažodį.');
+      const name = [hit.first, hit.last].filter(Boolean).join(' ');
+      assertPassword(pw, { username, name, email: hit.email });
+      const hash = await hashPw(pw);
+      let saved;
+      try {
+        [saved] = await sql`WITH token AS (
+            DELETE FROM student_codes WHERE student_id = ${hit.id} AND code_hash = ${lookup}
+              AND created_at > now() - interval '90 days' RETURNING student_id
+          )
+          INSERT INTO student_accounts (student_id, username, pw, active, session_version)
+          SELECT student_id, ${username}, ${hash}, true, 1 FROM token
+          ON CONFLICT (student_id) DO UPDATE SET username = EXCLUDED.username, pw = EXCLUDED.pw,
+            active = true, session_version = student_accounts.session_version + 1, updated_at = now()
+          RETURNING student_id AS id, session_version AS version`;
+      } catch (e) {
+        if (/duplicate key|unique/i.test(String(e.message))) throw new HttpError(409, 'Toks vartotojo vardas jau naudojamas. Pasirinkite kitą.');
+        throw e;
+      }
+      if (!saved) throw new HttpError(401, 'Kodas jau panaudotas arba nebegalioja. Paprašykite administratoriaus išduoti naują.');
+      const clearKeys = hit.username ? [kI, 'student:' + hit.username] : [kI];
+      await sql`DELETE FROM login_attempts WHERE key = ANY(${clearKeys}::text[])`;
+      res.setHeader('Set-Cookie', studentCookie(saved.id, Number(saved.version)));
+      await logEvent(sql, { id: hit.id, name }, 'auth', hit.username ? 'Mokinys atkūrė slaptažodį' : 'Mokinys susikūrė paskyrą');
       return { ok: true };
     }
 
@@ -135,11 +180,8 @@ export default handler(async (req, res, body) => {
       return { ok: true };
 
     case 'excuse-submit': {
-      const sid = readStudentSid(req);
-      if (!sid) throw new HttpError(401, 'Prisijunkite mokinio kodu, kad pateiktumėte pasiteisinimą.');
-      const [active] = await sql`SELECT 1 AS x FROM student_codes
-        WHERE student_id = ${sid} AND created_at > now() - interval '90 days'`;
-      if (!active) throw new HttpError(401, 'Mokinio prisijungimo kodas nebegalioja.');
+      const sid = await studentIdFor(sql, req);
+      if (!sid) throw new HttpError(401, 'Prisijunkite savo mokinio paskyra, kad pateiktumėte pasiteisinimą.');
       const classId = str(body.classId, 40), d = str(body.d, 10), reason = str(body.reason, 1000);
       if (!ID_RE.test(classId) || !DATE_RE.test(d) || Number.isNaN(Date.parse(d + 'T00:00:00Z')) || new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) !== d) {
         throw new HttpError(400, 'Pasirinkite tinkamą praleidimo datą.');
@@ -216,10 +258,17 @@ export default handler(async (req, res, body) => {
     case 'status': {
       const me = await getUser(req); requirePerm(me, 'students.access');
       const scope = me.classIds;
-      const rows = await sql`SELECT c.student_id AS id, c.sent_at AS "sentAt", c.created_at AS "createdAt", c.code_enc AS enc FROM student_codes c
-        WHERE ${scope}::text[] IS NULL OR EXISTS (SELECT 1 FROM student_classes sc WHERE sc.student_id = c.student_id AND sc.class_id = ANY(${scope}::text[]))`;
-      /* Seni kodai (iki šio atnaujinimo) nebuvo išsaugoti perskaitomai – juos reikia sukurti iš naujo (code = ''). */
-      return { codes: Object.fromEntries(rows.map((r) => [r.id, { sentAt: r.sentAt, createdAt: r.createdAt, code: r.enc ? decCode(r.enc) : '' }])) };
+      const rows = await sql`SELECT s.id, c.sent_at AS "sentAt", c.created_at AS "createdAt",
+          COALESCE(c.created_at > now() - interval '90 days', false) AS valid, c.code_enc AS enc,
+          a.username, a.student_id IS NOT NULL AS "hasAccount", COALESCE(a.active, false) AS active
+        FROM students s
+        LEFT JOIN student_codes c ON c.student_id = s.id
+        LEFT JOIN student_accounts a ON a.student_id = s.id
+        WHERE ${scope}::text[] IS NULL OR EXISTS (SELECT 1 FROM student_classes sc WHERE sc.student_id = s.id AND sc.class_id = ANY(${scope}::text[]))`;
+      return { codes: Object.fromEntries(rows.map((r) => [r.id, {
+        sentAt: r.sentAt, createdAt: r.createdAt, valid: r.valid, code: r.enc ? decCode(r.enc) : '',
+        username: r.username || '', hasAccount: r.hasAccount, active: r.active,
+      }])) };
     }
 
     case 'issue': {
@@ -246,9 +295,15 @@ export default handler(async (req, res, body) => {
         for (let k = 0; k < 6 && !ok; k++) {
           code = newCode();
           try {
-            await sql`INSERT INTO student_codes (student_id, code_hash, code_enc, created_at, sent_at, created_by_name)
-              VALUES (${s.id}, ${codeLookup(code)}, ${encCode(code)}, now(), NULL, ${me.name})
-              ON CONFLICT (student_id) DO UPDATE SET code_hash = EXCLUDED.code_hash, code_enc = EXCLUDED.code_enc, created_at = now(), sent_at = NULL, created_by_name = EXCLUDED.created_by_name`;
+            await sql`WITH saved AS (
+                INSERT INTO student_codes (student_id, code_hash, code_enc, created_at, sent_at, created_by_name)
+                VALUES (${s.id}, ${codeLookup(code)}, ${encCode(code)}, now(), NULL, ${me.name})
+                ON CONFLICT (student_id) DO UPDATE SET code_hash = EXCLUDED.code_hash, code_enc = EXCLUDED.code_enc,
+                  created_at = now(), sent_at = NULL, created_by_name = EXCLUDED.created_by_name
+                RETURNING student_id
+              )
+              UPDATE student_accounts SET active = true, session_version = session_version + 1, updated_at = now()
+              WHERE student_id IN (SELECT student_id FROM saved)`;
             ok = true;
           } catch (e) { if (!/duplicate key|unique/i.test(String(e.message))) { failed.push({ id: s.id, name, error: 'nepavyko sukurti kodo' }); console.error('student code', e); break; } }
         }
@@ -263,10 +318,10 @@ export default handler(async (req, res, body) => {
       for (let i = 0; i < mails.length; i += 3) {
         await Promise.all(mails.slice(i, i + 3).map(async ({ s, name, to, code }) => {
           try {
-            const text = `Sveiki, ${s.first || ''}!\n\nČia jūsų kodas, su kuriuo galite pasižiūrėti savo lankomumą:\n\n` +
+            const text = `Sveiki, ${s.first || ''}!\n\nČia jūsų vienkartinis mokinio paskyros sukūrimo arba slaptažodžio atkūrimo kodas:\n\n` +
               `Kodas: ${showCode(code)}\nPuslapis: ${base}/\n\n` +
-              `Atidarykite puslapį ir įveskite kodą skiltyje „Aš mokinys“. Kodas galioja 90 dienų. Nesidalinkite juo su kitais. Jei šio laiško nelaukėte, tiesiog jo nepaisykite.\n\nMokinių taryba`;
-            await sendMail(tx, to, 'Jūsų lankomumo peržiūros kodas', text);
+              `Atidarykite puslapį ir skiltyje „Pirmą kartą / pamiršau slaptažodį“ įveskite kodą bei nustatykite slaptažodį. Jei paskyrą jau turite, vartotojo vardą galite palikti tuščią. Kodas galioja 90 dienų ir panaudojamas vieną kartą. Atkūrimo kodas laikinai išjungia seną prisijungimą. Nesidalinkite juo su kitais. Jei šio laiško nelaukėte, tiesiog jo nepaisykite.\n\nMokinių taryba`;
+            await sendMail(tx, to, 'Mokinio paskyros kodas', text);
             await sql`UPDATE student_codes SET sent_at = now() WHERE student_id = ${s.id}`;
             sent.push({ id: s.id, name });
           } catch (e) {
@@ -276,7 +331,7 @@ export default handler(async (req, res, body) => {
         }));
       }
       if (created.length || failed.length) {
-        await logEvent(sql, me, 'email', `Mokinių prisijungimo kodai: sukurta ${created.length}${send ? `, laiškų išsiųsta ${sent.length}` : ''}${failed.length ? `, klaidų ${failed.length}` : ''}`,
+        await logEvent(sql, me, 'email', `Mokinių paskyros kodai: sukurta ${created.length}${send ? `, laiškų išsiųsta ${sent.length}` : ''}${failed.length ? `, klaidų ${failed.length}` : ''}`,
           [...created.map((x) => 'Sukurtas kodas: ' + x.name), ...failed.map((x) => `Klaida: ${x.name} (${x.error})`)]);
       }
       return { ok: true, created, sent, failed, skipped };
@@ -287,20 +342,39 @@ export default handler(async (req, res, body) => {
       const ids = [...new Set((Array.isArray(body.ids) ? body.ids : []).map(String).filter((x) => ID_RE.test(x)))].slice(0, 500);
       if (!ids.length) throw new HttpError(400, 'Nepasirinkta mokinių.');
       const scope = me.classIds;
-      const gone = await sql`DELETE FROM student_codes c WHERE c.student_id = ANY(${ids}::text[]) AND (${scope}::text[] IS NULL OR EXISTS
-        (SELECT 1 FROM student_classes sc WHERE sc.student_id = c.student_id AND sc.class_id = ANY(${scope}::text[]))) RETURNING c.student_id`;
-      if (gone.length) await logEvent(sql, me, 'email', `Atšaukta mokinių prieiga: ${gone.length}`);
-      return { ok: true, revoked: gone.length };
+      const [result] = await sql`WITH removed AS (
+          DELETE FROM student_codes c WHERE c.student_id = ANY(${ids}::text[]) AND (${scope}::text[] IS NULL OR EXISTS
+            (SELECT 1 FROM student_classes sc WHERE sc.student_id = c.student_id AND sc.class_id = ANY(${scope}::text[])))
+          RETURNING c.student_id
+        ), disabled AS (
+          UPDATE student_accounts a SET active = false, session_version = session_version + 1, updated_at = now()
+          WHERE a.student_id = ANY(${ids}::text[]) AND (${scope}::text[] IS NULL OR EXISTS
+            (SELECT 1 FROM student_classes sc WHERE sc.student_id = a.student_id AND sc.class_id = ANY(${scope}::text[])))
+          RETURNING a.student_id
+        )
+        SELECT ((SELECT count(*) FROM disabled) + (SELECT count(*) FROM removed r
+          WHERE NOT EXISTS (SELECT 1 FROM disabled d WHERE d.student_id = r.student_id)))::int AS revoked`;
+      if (result.revoked) await logEvent(sql, me, 'email', `Atšaukta mokinių prieiga: ${result.revoked}`);
+      return { ok: true, revoked: result.revoked };
     }
 
     case 'revoke-all': {
       const me = await getUser(req); requirePerm(me, 'students.access');
       const scope = me.classIds;
-      const gone = await sql`DELETE FROM student_codes c WHERE (${scope}::text[] IS NULL OR EXISTS
-        (SELECT 1 FROM student_classes sc WHERE sc.student_id = c.student_id AND sc.class_id = ANY(${scope}::text[])))
-        RETURNING c.student_id`;
-      if (gone.length) await logEvent(sql, me, 'email', `Atšaukta visų mokinių prisijungimo kodų: ${gone.length}`);
-      return { ok: true, revoked: gone.length };
+      const [result] = await sql`WITH removed AS (
+          DELETE FROM student_codes c WHERE (${scope}::text[] IS NULL OR EXISTS
+            (SELECT 1 FROM student_classes sc WHERE sc.student_id = c.student_id AND sc.class_id = ANY(${scope}::text[])))
+          RETURNING c.student_id
+        ), disabled AS (
+          UPDATE student_accounts a SET active = false, session_version = session_version + 1, updated_at = now()
+          WHERE (${scope}::text[] IS NULL OR EXISTS
+            (SELECT 1 FROM student_classes sc WHERE sc.student_id = a.student_id AND sc.class_id = ANY(${scope}::text[])))
+          RETURNING a.student_id
+        )
+        SELECT ((SELECT count(*) FROM disabled) + (SELECT count(*) FROM removed r
+          WHERE NOT EXISTS (SELECT 1 FROM disabled d WHERE d.student_id = r.student_id)))::int AS revoked`;
+      if (result.revoked) await logEvent(sql, me, 'email', `Atšaukta visų mokinių paskyrų prieiga: ${result.revoked}`);
+      return { ok: true, revoked: result.revoked };
     }
 
     /* ----- profilio nuotraukos ----- */

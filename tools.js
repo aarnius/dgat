@@ -505,7 +505,7 @@ const Tools = (() => {
     toast(`Išsiųsta laiškų: ${sent.length}${bad.length ? ` · nepavyko: ${bad.length}` : ''}`);
   }
 
-  /* ---------- mokinių prieiga: prisijungimo kodai (mokinys su kodu mato savo lankomumą) ---------- */
+  /* ---------- mokinių paskyros ir vienkartiniai nustatymo / atkūrimo kodai ---------- */
   function loadCodes() {
     A.st = 'loading';
     api('/api/student', { action: 'status' }).then((r) => { A.codes = r.codes; }).catch((e) => { A.codes = {}; toast(e.message); })
@@ -517,44 +517,56 @@ const Tools = (() => {
     if (s) { s.innerHTML = html; s.style.color = bad ? 'var(--danger, #c0392b)' : ''; }
   }
   const showCode = (c) => (c ? c.slice(0, 4) + '-' + c.slice(4) : '');
-  const hasCode = (x) => !!(x.code && x.code.code);
+  const hasCode = (x) => !!(x.code && x.code.code && x.code.valid);
   const accessList = () => (A.allClasses ? state.students : pool()).map((s) => ({ s, email: String(s.email || '').trim(), code: (A.codes || {})[s.id] || null }));
-  /* kam kurti kodus: tiems, kurie jų neturi (arba visiems, jei pažymėta „kurti naujus“) */
-  const createTargets = () => accessList().filter((x) => A.resend || !hasCode(x));
+  /* Aktyvioms paskyroms kodai kuriami tik aiškiai pasirinkus atkūrimą. */
+  const createTargets = () => accessList().filter((x) => A.resend || (!hasCode(x) && (!x.code || !x.code.hasAccount || !x.code.active || !!x.code.createdAt)));
   /* kam siųsti laišką: turintiems el. paštą ir (nauji arba pažymėta „kurti naujus“) */
   const mailTargets = () => createTargets().filter((x) => EMAIL_RE.test(x.email));
   function renderAccess() {
-    if (!Auth.can('students.access')) return srcBox() + '<div class="card"><p class="muted">Šiai skilčiai reikia leidimo „Išduoti mokiniams prisijungimo kodus“ (rolių puslapyje).</p></div>';
+    if (!Auth.can('students.access')) return srcBox() + '<div class="card"><p class="muted">Šiai skilčiai reikia leidimo „Tvarkyti mokinių paskyras“ (rolių puslapyje).</p></div>';
     if (A.codes === null && A.st === 'idle') loadCodes();
+    const ready = A.codes !== null && A.st === 'ready';
     const list = accessList(), cT = createTargets(), mT = mailTargets();
-    const withCode = list.filter(hasCode).length, legacy = list.filter((x) => x.code && !x.code.code).length;
+    const withCode = list.filter(hasCode).length, activeAccounts = list.filter((x) => x.code && x.code.hasAccount && x.code.active && !hasCode(x)).length;
     const rows = list.map((x) => {
       const { s, email, code } = x;
-      const st = !code ? '<span class="rate na">–</span>' : !code.code ? '<span class="rate low">Sukurkite iš naujo</span>' : (code.sentAt ? `<span class="rate good">Laiškas ${esc(new Date(code.sentAt).toLocaleDateString('lt-LT'))}</span>` : '<span class="rate mid">Neišsiųstas</span>');
+      const st = hasCode(x)
+        ? (code.sentAt ? `<span class="rate mid">Kodas išsiųstas ${esc(new Date(code.sentAt).toLocaleDateString('lt-LT'))}</span>` : '<span class="rate mid">Laukiama kodo panaudojimo</span>')
+        : code && code.createdAt && !code.valid
+          ? '<span class="rate low">Kodas nebegalioja – išduokite naują</span>'
+        : code && code.hasAccount && code.active
+          ? `<span class="rate good">Paskyra aktyvi${code.username ? ` · ${esc(code.username)}` : ''}</span>`
+          : code && code.hasAccount ? '<span class="rate low">Prieiga išjungta</span>' : '<span class="rate na">Paskyra nesukurta</span>';
+      const action = code && code.hasAccount
+        ? 'Atkurti slaptažodį'
+        : hasCode(x) ? 'Keisti kodą' : 'Išduoti kodą';
       return `<tr><td><div class="who">${avatar(s)}<div><b>${esc(displayName(s))}</b>${s.grade ? `<small>${esc(s.grade)} kl.</small>` : ''}</div></div></td>
         <td class="num"><b style="font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:.12em;font-size:1.02rem">${hasCode(x) ? esc(showCode(code.code)) : '–'}</b></td>
-        <td class="hide-sm">${EMAIL_RE.test(email) ? esc(email) : '<span class="muted">nėra el. pašto</span>'}</td><td class="num">${st}</td></tr>`;
+        <td class="hide-sm">${EMAIL_RE.test(email) ? esc(email) : '<span class="muted">nėra el. pašto</span>'}</td><td>${st}</td>
+        <td class="row-actions"><button class="btn small" data-act="tool-access-reset" data-sid="${esc(s.id)}" ${A.busy || !ready ? 'disabled' : ''}>${action}</button></td></tr>`;
     }).join('');
     return srcBox() + `<div class="card no-print"><h2>Mokinių prieiga prie savo lankomumo</h2>
-      <p class="sub">Kiekvienas mokinys gauna asmeninį 8 simbolių kodą. Su juo (be el. pašto) jis prisijungia pagrindiniame puslapyje skiltyje „Aš mokinys“ ir mato tik savo lankomumą, komitetus, artimiausias veiklas ir kas jam pažymėjo. Kodą galite išsiųsti laišku arba tiesiog parodyti ar išspausdinti – jis matomas lentelėje. Kodas galioja 90 dienų, naujas kodas pakeičia seną.</p>
+      <p class="sub">Mokinys prisijungia savo vartotojo vardu ir slaptažodžiu. Pirmą kartą paskyrą susikuria su vienkartiniu 8 simbolių kodu, kurį galite išsiųsti el. paštu arba parodyti. Kodas galioja 90 dienų. Išduotas atkūrimo kodas atjungia mokinį ir laikinai išjungia seną slaptažodį; panaudojęs kodą mokinys nustato naują slaptažodį. Kodą galima panaudoti tik vieną kartą.</p>
       <label class="check"><input type="checkbox" data-tool="A.allClasses" ${A.allClasses ? 'checked' : ''}> Rodyti visų man prieinamų komitetų mokinius</label>
-      <div class="tool-opts"><label class="check"><input type="checkbox" data-tool="A.resend" ${A.resend ? 'checked' : ''}> Kurti naujus ir tiems, kurie jau turi kodą (senas nebegalios)</label></div>
-      <p style="margin:10px 0 0"><b>Be kodo / bus sukurta: ${cT.length}</b> <span class="muted">· jau turi kodą: ${withCode}${legacy ? ` · reikia sukurti iš naujo: ${legacy}` : ''} · gaus laišką: ${mT.length}</span></p>
-      <div class="actions" style="margin-top:12px;flex-wrap:wrap"><button class="btn primary" data-act="tool-access-create" ${cT.length && !A.busy ? '' : 'disabled'}>Sukurti kodus: ${cT.length}</button>
-      <button class="btn" data-act="tool-access-send" ${mT.length && !A.busy ? '' : 'disabled'}>✉ Sukurti ir išsiųsti laišku: ${mT.length}</button>
-      <button class="btn" data-act="tool-access-csv" ${withCode ? '' : 'disabled'}>CSV su kodais</button>
-      <button class="btn small" data-act="tool-print" data-t="access" ${withCode ? '' : 'disabled'}>${ICON.print} Spausdinti</button>
-      <span class="spacer"></span><button class="btn danger" data-act="tool-access-revoke-all" ${A.busy ? 'disabled' : ''}>Atšaukti VISŲ man prieinamų mokinių kodus</button></div>
+      <div class="tool-opts"><label class="check"><input type="checkbox" data-tool="A.resend" ${A.resend ? 'checked' : ''}> Išduoti naujus kodus ir aktyvioms paskyroms (atjungia mokinius)</label></div>
+      <p style="margin:10px 0 0"><b>Reikia paskyros / kodo: ${cT.length}</b> <span class="muted">· laukia kodo panaudojimo: ${withCode} · aktyvios paskyros: ${activeAccounts} · gaus laišką: ${mT.length}</span></p>
+      <div class="actions" style="margin-top:12px;flex-wrap:wrap"><button class="btn primary" data-act="tool-access-create" ${cT.length && !A.busy && ready ? '' : 'disabled'}>Sukurti kodus: ${cT.length}</button>
+      <button class="btn" data-act="tool-access-send" ${mT.length && !A.busy && ready ? '' : 'disabled'}>✉ Sukurti ir išsiųsti laišku: ${mT.length}</button>
+      <button class="btn" data-act="tool-access-csv" ${withCode && ready ? '' : 'disabled'}>CSV su kodais</button>
+      <button class="btn small" data-act="tool-print" data-t="access" ${withCode && ready ? '' : 'disabled'}>${ICON.print} Spausdinti</button>
+      <span class="spacer"></span><button class="btn danger" data-act="tool-access-revoke-all" ${A.busy || !ready ? 'disabled' : ''}>Išjungti VISŲ man prieinamų mokinių paskyras</button></div>
       <div id="aStatus" class="muted" style="margin-top:10px;min-height:1.2em${A.bad ? ';color:var(--danger, #c0392b)' : ''}">${A.status}</div></div>
-      <div class="print-only print-title"><h2>Mokinių prisijungimo kodai – ${esc(comName(cid()))}</h2><p>Kodas įvedamas pagrindiniame puslapyje, skiltyje „Aš mokinys“. Nesidalinkite juo su kitais.</p></div>
-      <div class="card"><h2>Mokiniai: ${list.length}</h2>${list.length ? `<div class="table-wrap"><table><thead><tr><th>Mokinys</th><th class="num">Kodas</th><th class="hide-sm">El. paštas</th><th class="num">Būsena</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="muted">Mokinių nėra.</p>'}</div>`;
+      <div class="print-only print-title"><h2>Mokinių paskyros kodai – ${esc(comName(cid()))}</h2><p>Kodą panaudokite vieną kartą paskyrai susikurti arba slaptažodžiui atkurti. Nesidalinkite juo su kitais.</p></div>
+      <div class="card"><h2>Mokiniai: ${list.length}</h2>${list.length ? `<div class="table-wrap"><table><thead><tr><th>Mokinys</th><th class="num">Vienkartinis kodas</th><th class="hide-sm">El. paštas</th><th>Būsena</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="muted">Mokinių nėra.</p>'}</div>`;
   }
   /* send=false: tik sukuria kodus; send=true: sukuria ir išsiunčia laišką (kam yra el. paštas) */
   async function accessIssue(send) {
     if (A.busy) return;
     const recs = send ? mailTargets() : createTargets();
     if (!recs.length) { toast('Nėra kam kurti kodų'); return; }
-    const ok = await UI.confirm(send ? `Sukurti kodus ir išsiųsti laiškus ${recs.length} mokiniams?` : `Sukurti kodus ${recs.length} mokiniams?${A.resend ? ' Turimi kodai nustos galioti.' : ''}`, { title: send ? 'Patvirtinkite siuntimą' : 'Sukurti kodus', okText: send ? 'Siųsti' : 'Sukurti' });
+    const resetWarning = A.resend ? ' Esamos paskyros bus atjungtos, o jų slaptažodžiai laikinai neveiks.' : '';
+    const ok = await UI.confirm(send ? `Sukurti kodus ir išsiųsti laiškus ${recs.length} mokiniams?${resetWarning}` : `Sukurti kodus ${recs.length} mokiniams?${resetWarning}`, { title: send ? 'Patvirtinkite siuntimą' : 'Sukurti kodus', okText: send ? 'Siųsti' : 'Sukurti' });
     if (!ok) return;
     A.busy = true; render();
     const chunk = send ? ACC_CHUNK : 50;
@@ -575,6 +587,28 @@ const Tools = (() => {
     toast(`Sukurta kodų: ${created.length}${send ? ` · laiškų: ${sent.length}` : ''}`);
     A.codes = null; A.st = 'idle'; render();
   }
+  async function accessIssueStudent(sid) {
+    if (A.busy) return;
+    const x = accessList().find((item) => item.s.id === sid);
+    if (!x) { toast('Mokinys nerastas šiame sąraše'); return; }
+    const send = EMAIL_RE.test(x.email);
+    const existing = !!(x.code && x.code.hasAccount);
+    const action = existing ? 'išduoti atkūrimo kodą' : 'išduoti paskyros sukūrimo kodą';
+    const ok = await UI.confirm(
+      `${action[0].toUpperCase() + action.slice(1)} mokiniui ${displayName(x.s)}${existing ? '? Esamas prisijungimas bus atjungtas, o slaptažodis laikinai neveiks.' : '?'}${send ? ' Kodas bus išsiųstas el. paštu.' : ' Kodą galėsite parodyti lentelėje.'}`,
+      { title: existing ? 'Atkurti slaptažodį' : 'Išduoti prisijungimo kodą', okText: send ? 'Išduoti ir siųsti' : 'Išduoti kodą' });
+    if (!ok) return;
+    A.busy = true; render();
+    try {
+      const r = await api('/api/student', { action: 'issue', send, ids: [sid] });
+      A.status = r.failed.length ? esc(r.failed[0].error) : `Sukurta kodų: ${r.created.length}${send ? ` · laiškų išsiųsta: ${r.sent.length}` : ''}`;
+      A.bad = !!r.failed.length;
+      toast(A.status);
+    } catch (e) {
+      A.status = esc(e.message); A.bad = true; toast(e.message);
+    }
+    A.busy = false; A.codes = null; A.st = 'idle'; render();
+  }
   function accessCsv() {
     const rows = accessList().filter(hasCode);
     if (!rows.length) return;
@@ -582,9 +616,9 @@ const Tools = (() => {
     download(`mokiniu-kodai-${today()}.csv`, [['Mokinys', 'Klasė', 'Kodas'].map(csvCell).join(','), ...rows.map((x) => [displayName(x.s), x.s.grade || '', showCode(x.code.code)].map(csvCell).join(','))].join('\n'));
   }
   async function accessRevokeAll() {
-    const ok = await UI.confirm('Atšaukti visų mokinių, kurių komitetus galite pasiekti, prisijungimo kodus? Esamos mokinių sesijos taip pat nebegalios.', { title: 'Atšaukti visus kodus', okText: 'Atšaukti visus kodus', danger: true });
+    const ok = await UI.confirm('Išjungti visų mokinių, kurių komitetus galite pasiekti, paskyras? Jų sesijos nebegalios, o prisijungti bus galima tik išdavus naują kodą.', { title: 'Išjungti mokinių paskyras', okText: 'Išjungti paskyras', danger: true });
     if (!ok) return;
-    try { const r = await api('/api/student', { action: 'revoke-all' }); A.status = `Atšaukta kodų: ${r.revoked}`; A.bad = false; toast(`Atšaukta mokinių kodų: ${r.revoked}`); }
+    try { const r = await api('/api/student', { action: 'revoke-all' }); A.status = `Išjungta paskyrų / kodų: ${r.revoked}`; A.bad = false; toast(`Išjungta mokinių paskyrų / kodų: ${r.revoked}`); }
     catch (e) { toast(e.message); }
     A.codes = null; A.st = 'idle'; render();
   }
@@ -600,7 +634,7 @@ const Tools = (() => {
   }
   const excuseStatus = (s) => s === 'approved' ? ['Patvirtinta', 'good'] : s === 'rejected' ? ['Atmesta', 'low'] : ['Laukiama', 'mid'];
   function renderExcuses() {
-    if (!Auth.can('students.access')) return '<div class="card"><p class="muted">Šiai skilčiai reikia leidimo „Išduoti mokiniams prisijungimo kodus“ (rolių puslapyje).</p></div>';
+    if (!Auth.can('students.access')) return '<div class="card"><p class="muted">Šiai skilčiai reikia leidimo „Tvarkyti mokinių paskyras“ (rolių puslapyje).</p></div>';
     if (E.rows === null && E.st === 'idle') loadExcuses();
     const all = E.rows || [], rows = all.filter((x) => E.filter === 'all' || x.status === E.filter);
     const unexcused = E.absences || [];
@@ -873,6 +907,7 @@ const Tools = (() => {
       case 'tool-mail-send': mailSend(); return true;
       case 'tool-access-create': accessIssue(false); return true;
       case 'tool-access-send': accessIssue(true); return true;
+      case 'tool-access-reset': accessIssueStudent(el.dataset.sid); return true;
       case 'tool-access-csv': accessCsv(); return true;
       case 'tool-access-revoke-all': accessRevokeAll(); return true;
       case 'tool-excuse-review': reviewExcuse(el.dataset.id, el.dataset.decision); return true;

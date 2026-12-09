@@ -1,7 +1,7 @@
 /* Profilio nuotraukos (JPEG).
    GET /api/photo?id=<mokinio id>  – mokinio nuotrauka: darbuotojas su prieiga arba pats mokinys.
    GET /api/photo?u=<vartotojo id> – darbuotojo nuotrauka: bet kuris prisijungęs darbuotojas arba mokinys, kuriam tas darbuotojas pažymėjo lankomumą. */
-import { db, ensureSchema, getUser, canView, readStudentSid } from '../lib/server.js';
+import { db, ensureSchema, getUser, canView, studentIdFor } from '../lib/server.js';
 
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
 
@@ -12,7 +12,7 @@ export default async function photo(req, res) {
     if (!ID_RE.test(id || uid)) { res.status(400).end(); return; }
     await ensureSchema();
     const sql = db();
-    const sid = readStudentSid(req);
+    const sid = await studentIdFor(sql, req);
     let data = null;
     if (uid) {
       let allowed = !!(await getUser(req));
