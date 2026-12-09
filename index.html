@@ -53,13 +53,25 @@
           <section class="choice" aria-labelledby="h-student">
             <span class="ico"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12 12 7l10 5-10 5z"/><path d="M6 14v4c3 2 9 2 12 0v-4"/></svg></span>
             <h2 id="h-student">Aš mokinys</h2>
-            <p>Įveskite savo asmeninį kodą, peržiūrėkite lankomumą ir pateikite praleidimų pasiteisinimus.</p>
-            <form id="stForm" class="dlg-form" autocomplete="on">
-              <label>Kodas<input name="code" class="code-in" required maxlength="9" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" autofocus></label>
-              <div class="form-err" role="alert" id="stErr"></div>
-              <button type="submit" class="btn primary block" id="stBtn">Peržiūrėti mano lankomumą</button>
-              <p class="muted" style="font-size:.78rem;margin:10px 0 0">Neturite kodo? Paprašykite tarybos administratoriaus.</p>
+            <p>Prisijunkite paskyra, kad peržiūrėtumėte lankomumą ir pateiktumėte praleidimų pasiteisinimus.</p>
+            <form id="stLoginForm" class="dlg-form" autocomplete="on">
+              <label>Vartotojo vardas<input name="username" required maxlength="40" autocomplete="username"></label>
+              <label>Slaptažodis<input name="password" type="password" required maxlength="128" autocomplete="current-password"></label>
+              <div class="form-err" role="alert" id="stLoginErr"></div>
+              <button type="submit" class="btn primary block">Prisijungti</button>
             </form>
+            <details style="margin-top:16px">
+              <summary>Pirmą kartą / pamiršau slaptažodį</summary>
+              <p class="muted" style="font-size:.82rem;margin:8px 0">Įveskite administratoriaus išduotą vienkartinį kodą ir nustatykite slaptažodį. Naujam vartotojui reikalingas vartotojo vardas; atkuriant paskyrą jį galima palikti tuščią. Naudokite bent 12 simbolių ir kelis skirtingus simbolių tipus arba 16+ simbolių frazę.</p>
+              <form id="stSetupForm" class="dlg-form" autocomplete="on">
+                <label>Vienkartinis kodas<input name="code" class="code-in" required maxlength="9" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX"></label>
+                <label>Vartotojo vardas<input name="username" maxlength="40" autocomplete="username"></label>
+                <label>Naujas slaptažodis<input name="password" type="password" required maxlength="128" autocomplete="new-password"></label>
+                <label>Pakartokite slaptažodį<input name="confirm" type="password" required maxlength="128" autocomplete="new-password"></label>
+                <div class="form-err" role="alert" id="stSetupErr"></div>
+                <button type="submit" class="btn block">Sukurti paskyrą / nustatyti iš naujo</button>
+              </form>
+            </details>
           </section>
 
           <section class="choice" aria-labelledby="h-staff">
@@ -72,7 +84,7 @@
       </div>
     </main>
 
-    <div class="home-foot">Duomenys rodomi tik prisijungus. Kodas yra asmeninis, nesidalinkite juo su kitais. <a href="/privatumas" style="color:inherit">Privatumo politika ir slapukai</a></div>
+    <div class="home-foot">Duomenys rodomi tik prisijungus. Vienkartiniu kodu nesidalinkite su kitais. <a href="/privatumas" style="color:inherit">Privatumo politika ir slapukai</a></div>
   </div>
 
   <script>
@@ -91,24 +103,39 @@
         });
       }).catch(function () {});
 
-      var form = document.getElementById('stForm'), err = document.getElementById('stErr'), btn = document.getElementById('stBtn');
-      var code = form.elements.code;
+      var setupForm = document.getElementById('stSetupForm'), code = setupForm.elements.code;
       /* Kodas rašomas didžiosiomis raidėmis, brūkšnelis pridedamas automatiškai. */
       code.addEventListener('input', function () {
         var v = code.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
         code.value = v.length > 4 ? v.slice(0, 4) + '-' + v.slice(4) : v;
       });
-      form.addEventListener('submit', function (e) {
-        e.preventDefault();
-        err.textContent = ''; btn.disabled = true;
-        fetch('/api/student', {
-          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'login', code: code.value })
-        }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); })
+      function submit(form, action, data, error, button, validate) {
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          error.textContent = '';
+          if (validate) {
+            var message = validate();
+            if (message) { error.textContent = message; return; }
+          }
+          button.disabled = true;
+          fetch('/api/student', {
+            method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.assign({ action: action }, data()))
+          }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); })
           .then(function (x) {
             if (x.ok) { location.href = '/mano'; return; }
-            err.textContent = x.j.error || 'Nepavyko prisijungti.'; btn.disabled = false;
-          }).catch(function () { err.textContent = 'Nėra ryšio su serveriu.'; btn.disabled = false; });
+            error.textContent = x.j.error || 'Nepavyko prisijungti.'; button.disabled = false;
+          }).catch(function () { error.textContent = 'Nėra ryšio su serveriu.'; button.disabled = false; });
+        });
+      }
+      var loginForm = document.getElementById('stLoginForm');
+      submit(loginForm, 'login', function () {
+        return { username: loginForm.elements.username.value, password: loginForm.elements.password.value };
+      }, document.getElementById('stLoginErr'), loginForm.querySelector('button[type="submit"]'));
+      submit(setupForm, 'setup', function () {
+        return { code: setupForm.elements.code.value, username: setupForm.elements.username.value, password: setupForm.elements.password.value };
+      }, document.getElementById('stSetupErr'), setupForm.querySelector('button[type="submit"]'), function () {
+        return setupForm.elements.password.value === setupForm.elements.confirm.value ? '' : 'Slaptažodžiai nesutampa.';
       });
     })();
   </script>

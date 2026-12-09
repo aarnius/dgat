@@ -75,7 +75,7 @@ export default handler(async (req, res, body) => {
     const name = s.first || 'mokinį';
     const text = `Sveiki, ${name}!\n\n` +
       `Mūsų duomenimis, Jūsų nedalyvavimas ${d} vykusiame komiteto „${s.className}“ susirinkime dar nėra pateisintas.\n\n` +
-      `Jeigu turite pateisinamą priežastį, prisijunkite prie savo lankomumo puslapio ${base}/mano ir skiltyje „Pasiteisinimai“ pasirinkite šį praleidimą bei parašykite priežastį. Jei neturite prisijungimo kodo, kreipkitės į tarybos administratorių.\n\n` +
+      `Jeigu turite pateisinamą priežastį, prisijunkite prie savo lankomumo puslapio ${base}/mano ir skiltyje „Pasiteisinimai“ pasirinkite šį praleidimą bei parašykite priežastį. Jei dar neturite paskyros arba pamiršote slaptažodį, kreipkitės į tarybos administratorių dėl vienkartinio kodo.\n\n` +
       `Prašome pasiteisinimą pateikti kuo greičiau. Jei manote, kad šis pranešimas išsiųstas per klaidą, susisiekite su tarybos administracija.\n\nMokinių taryba`;
     try { await sendOne(transport(), to, 'Nepateisintas susirinkimas – prašome pateikti pasiteisinimą', text); }
     catch (e) { console.error('unexcused reminder', studentId, e.message); throw new HttpError(502, 'Nepavyko išsiųsti laiško. Bandykite vėliau.'); }
