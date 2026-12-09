@@ -17,7 +17,7 @@ const Tools = (() => {
   const C = { m: '', mode: 'com' };
   const M = { onlyRisk: false, to: 'student', tplId: '', subject: '', body: '', test: '', busy: false, status: '', bad: false };
   const A = { codes: null, st: 'idle', resend: false, allClasses: false, busy: false, status: '', bad: false };
-  const E = { rows: null, st: 'idle', filter: 'pending', busy: false };
+  const E = { rows: null, absences: null, st: 'idle', filter: 'pending', busy: false };
   const ACC_CHUNK = 10;
   const F = { reg: true, printNr: true, doc: 'join', date: '', blank: false, edit: false, editDoc: 'join', draft: {}, org: null, busy: false };
   const OBJ = { S, G, D, L, R, X, C, M, A, E, F };
@@ -592,7 +592,10 @@ const Tools = (() => {
   /* ---------- mokinių pasiteisinimų peržiūra ---------- */
   function loadExcuses() {
     E.st = 'loading';
-    api('/api/student', { action: 'excuses' }).then((r) => { E.rows = r.excuses || []; }).catch((e) => { E.rows = []; toast(e.message); })
+    Promise.all([
+      api('/api/student', { action: 'excuses' }),
+      api('/api/send-email', { action: 'unexcused-list' }),
+    ]).then(([r, a]) => { E.rows = r.excuses || []; E.absences = a.absences || []; }).catch((e) => { E.rows = []; E.absences = []; toast(e.message); })
       .finally(() => { E.st = 'ready'; if (view === 'tools' && tab === 'excuses') render(); });
   }
   const excuseStatus = (s) => s === 'approved' ? ['Patvirtinta', 'good'] : s === 'rejected' ? ['Atmesta', 'low'] : ['Laukiama', 'mid'];
@@ -600,6 +603,10 @@ const Tools = (() => {
     if (!Auth.can('students.access')) return '<div class="card"><p class="muted">Šiai skilčiai reikia leidimo „Išduoti mokiniams prisijungimo kodus“ (rolių puslapyje).</p></div>';
     if (E.rows === null && E.st === 'idle') loadExcuses();
     const all = E.rows || [], rows = all.filter((x) => E.filter === 'all' || x.status === E.filter);
+    const unexcused = E.absences || [];
+    const unexcusedRows = unexcused.map((x) => `<tr><td class="nowrap">${esc(x.d)}</td><td><div class="who">${avatar({ id: x.studentId, first: x.first, last: x.last })}<div><b>${esc([x.first, x.last].filter(Boolean).join(' '))}</b>${x.grade ? `<small>${esc(x.grade)} kl.</small>` : ''}</div></div></td>
+      <td>${esc(x.className)}</td><td>${EMAIL_RE.test(String(x.email || '').trim()) ? esc(x.email) : '<span class="muted">Nėra el. pašto</span>'}</td>
+      <td class="row-actions">${EMAIL_RE.test(String(x.email || '').trim()) ? `<button class="btn small" data-act="tool-unexcused-reminder" data-sid="${esc(x.studentId)}" data-cid="${esc(x.classId)}" data-date="${esc(x.d)}" ${E.busy ? 'disabled' : ''}>✉ Siųsti priminimą</button>` : ''}</td></tr>`).join('');
     const list = rows.map((x) => {
       const [label, cls] = excuseStatus(x.status);
       const by = x.reviewer ? `<small>${x.status === 'approved' ? 'Patvirtino' : 'Atmetė'} ${esc(x.reviewer)}${x.decidedAt ? ` · ${esc(dateLt(x.decidedAt))}` : ''}</small>` : '';
@@ -607,7 +614,9 @@ const Tools = (() => {
         <td>${esc(x.className)}</td><td style="white-space:pre-wrap">${esc(x.reason)}${x.status === 'rejected' && x.decisionReason ? `<small><b>Atmetimo priežastis:</b> ${esc(x.decisionReason)}</small>` : ''}${by}</td>
         <td><span class="rate ${cls}">${label}</span></td><td class="row-actions">${x.status === 'pending' ? `<button class="btn small primary" data-act="tool-excuse-review" data-id="${esc(x.id)}" data-decision="approve">Patvirtinti</button> <button class="btn small danger" data-act="tool-excuse-review" data-id="${esc(x.id)}" data-decision="reject">Atmesti</button>` : ''}</td></tr>`;
     }).join('');
-    return `<div class="card no-print"><h2>Mokinių pasiteisinimai</h2><p class="sub">Peržiūrėkite mokinių pateiktas praleidimų priežastis. Patvirtinus, lankomumo žyma pakeičiama į „Pateisinta“. Atmetant būtina nurodyti priežastį; mokinys matys ją ir sprendimą priėmusio asmens vardą.</p>
+    return `<div class="card no-print"><h2>Nepateisinti susirinkimai</h2><p class="sub">Galite išsiųsti mokiniui priminimą el. paštu. Laiške nurodoma, kuris susirinkimas dar nepateisintas, ir kaip prisijungti bei pateikti priežastį. Priminimas siunčiamas tik mokinio paskyroje įrašytu el. pašto adresu.</p>
+      ${unexcused.length ? `<div class="table-wrap"><table><thead><tr><th>Data</th><th>Mokinys</th><th>Komitetas</th><th>El. paštas</th><th></th></tr></thead><tbody>${unexcusedRows}</tbody></table></div>` : `<p class="muted">${E.st === 'loading' ? 'Kraunama…' : 'Nepateisintų susirinkimų nėra.'}</p>`}</div>
+      <div class="card no-print"><h2>Mokinių pasiteisinimai</h2><p class="sub">Peržiūrėkite mokinių pateiktas praleidimų priežastis. Patvirtinus, lankomumo žyma pakeičiama į „Pateisinta“. Atmetant būtina nurodyti priežastį; mokinys matys ją ir sprendimą priėmusio asmens vardą.</p>
       <label>Rodyti<select id="excuseFilter"><option value="pending" ${E.filter === 'pending' ? 'selected' : ''}>Laukiančius</option><option value="approved" ${E.filter === 'approved' ? 'selected' : ''}>Patvirtintus</option><option value="rejected" ${E.filter === 'rejected' ? 'selected' : ''}>Atmestus</option><option value="all" ${E.filter === 'all' ? 'selected' : ''}>Visus</option></select></label>
       <p class="muted">${E.st === 'loading' ? 'Kraunama…' : `Rodoma ${rows.length} iš ${all.length}`}</p></div>
       <div class="card">${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Data</th><th>Mokinys</th><th>Komitetas</th><th>Priežastis</th><th>Būsena</th><th></th></tr></thead><tbody>${list}</tbody></table></div>` : `<p class="muted">${E.st === 'loading' ? 'Kraunama…' : 'Pasiteisinimų nėra.'}</p>`}</div>`;
@@ -627,6 +636,17 @@ const Tools = (() => {
       await api('/api/student', { action: 'excuse-decision', id, decision, reason });
       toast(decision === 'approve' ? 'Pasiteisinimas patvirtintas' : 'Pasiteisinimas atmestas');
       E.rows = null; E.st = 'idle';
+    } catch (e) { toast(e.message); }
+    E.busy = false; render();
+  }
+  async function sendUnexcusedReminder(studentId, classId, d) {
+    if (E.busy) return;
+    const ok = await UI.confirm(`Išsiųsti mokiniui laišką apie nepateisintą ${d} susirinkimą? Laiškas bus išsiųstas į mokinio kortelėje nurodytą el. paštą.`, { title: 'Siųsti priminimą', okText: 'Siųsti' });
+    if (!ok) return;
+    E.busy = true; render();
+    try {
+      await api('/api/send-email', { action: 'unexcused-reminder', studentId, classId, d });
+      toast('Priminimo laiškas išsiųstas');
     } catch (e) { toast(e.message); }
     E.busy = false; render();
   }
@@ -855,6 +875,7 @@ const Tools = (() => {
       case 'tool-access-csv': accessCsv(); return true;
       case 'tool-access-revoke-all': accessRevokeAll(); return true;
       case 'tool-excuse-review': reviewExcuse(el.dataset.id, el.dataset.decision); return true;
+      case 'tool-unexcused-reminder': sendUnexcusedReminder(el.dataset.sid, el.dataset.cid, el.dataset.date); return true;
       case 'tool-mtpl-new':
         UI.prompt('Naujas laiško šablonas', (curPreset() && !isSavedPreset(curPreset()) ? curPreset().name : M.subject.trim()), { label: 'Šablono pavadinimas', okText: 'Išsaugoti', max: 120 }).then((name) => { if (name) mailSaveTpl('', name); });
         return true;
@@ -910,7 +931,7 @@ const Tools = (() => {
   document.addEventListener('toggle', (ev) => { if (ev.target.classList && ev.target.classList.contains('tool-pick')) S.pickOpen = ev.target.open; }, true);
 
   function reset(hard) {
-    saved = null; savedSt = 'idle'; savedErr = ''; tpls = []; mailTpls = null; mailTplSt = 'idle'; A.codes = null; A.st = 'idle'; E.rows = null; E.st = 'idle';
+    saved = null; savedSt = 'idle'; savedErr = ''; tpls = []; mailTpls = null; mailTplSt = 'idle'; A.codes = null; A.st = 'idle'; E.rows = null; E.absences = null; E.st = 'idle';
     if (hard) { G.res = null; D.drawn = []; D.hist = []; D.last = []; S.excl.clear(); S.src = 'all'; S.grade = ''; F.edit = false; F.draft = {}; L.tpl = ''; M.tplId = ''; M.subject = ''; M.body = ''; M.status = ''; M.bad = false; M.onlyRisk = false; M.to = 'student'; }
   }
 
