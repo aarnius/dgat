@@ -672,7 +672,8 @@ const Tools = (() => {
       `<div class="card"><h2>Pranešimų nustatymai</h2><p class="sub">Pasirinkite, kaip pranešti apie naujus mokinių pasiteisinimus. Šoninės juostos laukiančių prašymų skaitiklis lieka matomas.</p>
       <label class="toggle"><input id="excuseNotifyApp" type="checkbox" ${E.notifyApp ? 'checked' : ''} ${E.prefsBusy || E.st === 'loading' ? 'disabled' : ''}> Pranešimas programoje, kai esu prisijungęs</label>
       <label class="toggle"><input id="excuseNotifyEmail" type="checkbox" ${E.notifyEmail ? 'checked' : ''} ${E.prefsBusy || E.st === 'loading' ? 'disabled' : ''}> Gauti el. laišką apie naują pasiteisinimą</label>
-      <p class="muted">El. laiškai siunčiami tik į paskyroje nurodytą el. paštą. Pranešimų nustatymai taikomi tik jūsų paskyrai.</p></div>` +
+      <p class="muted">Laiško gavėjas: ${esc(Auth.user().email || 'paskyroje el. paštas nenurodytas')}. Nustatymai taikomi tik jūsų paskyrai.</p>
+      <button class="btn small" data-act="tool-excuse-test-email" ${E.prefsBusy || E.st === 'loading' || !E.notifyEmail || !Auth.user().email ? 'disabled' : ''}>Siųsti bandomąjį laišką</button></div>` +
       (Auth.can('students.access') ? `<div class="card no-print"><h2>Nepateisinti susirinkimai</h2><p class="sub">Galite išsiųsti mokiniui priminimą el. paštu. Laiške nurodoma, kuris susirinkimas dar nepateisintas, ir kaip prisijungti bei pateikti priežastį. Priminimas siunčiamas tik mokinio paskyroje įrašytu el. pašto adresu.</p>
       ${unexcused.length ? `<div class="table-wrap"><table><thead><tr><th>Data</th><th>Mokinys</th><th>Komitetas</th><th>El. paštas</th><th></th></tr></thead><tbody>${unexcusedRows}</tbody></table></div>` : `<p class="muted">${E.st === 'loading' ? 'Kraunama…' : 'Nepateisintų susirinkimų nėra.'}</p>`}</div>` : '') +
       `<div class="card no-print"><h2>Mokinių pasiteisinimai</h2><p class="sub">Peržiūrėkite mokinių pateiktas praleidimų priežastis. Patvirtinus, lankomumo žyma pakeičiama į „Pateisinta“. Atmetant būtina nurodyti priežastį; mokinys matys ją ir sprendimą priėmusio asmens vardą.</p>
@@ -709,6 +710,12 @@ const Tools = (() => {
       toast('Priminimo laiškas išsiųstas');
     } catch (e) { toast(e.message); }
     E.busy = false; render();
+  }
+  async function testExcuseEmail() {
+    try {
+      await api('/api/student', { action: 'excuse-notification-test' });
+      toast(`Bandomasis laiškas išsiųstas į ${Auth.user().email}`);
+    } catch (e) { toast(e.message); }
   }
 
   /* ---------- kalendorius (rodomas „Apžvalgoje“) ---------- */
@@ -937,6 +944,7 @@ const Tools = (() => {
       case 'tool-access-csv': accessCsv(); return true;
       case 'tool-access-revoke-all': accessRevokeAll(); return true;
       case 'tool-excuse-review': reviewExcuse(el.dataset.id, el.dataset.decision); return true;
+      case 'tool-excuse-test-email': testExcuseEmail(); return true;
       case 'tool-unexcused-reminder': sendUnexcusedReminder(el.dataset.sid, el.dataset.cid, el.dataset.date); return true;
       case 'tool-mtpl-new':
         UI.prompt('Naujas laiško šablonas', (curPreset() && !isSavedPreset(curPreset()) ? curPreset().name : M.subject.trim()), { label: 'Šablono pavadinimas', okText: 'Išsaugoti', max: 120 }).then((name) => { if (name) mailSaveTpl('', name); });
