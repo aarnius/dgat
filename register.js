@@ -161,11 +161,14 @@ const Reg = (() => {
   function cardSection(s) {
     if (!Auth.can('register.view')) return '';
     ensure();
-    const w = warnsOf(s.id), vc = validCount(s.id);
-    const rows = w.map((e) => `<tr><td class="nowrap">${esc(e.docNo)}</td><td class="nowrap">${esc(e.date)}</td><td>${(e.reasons || []).map(esc).join('; ') || '–'}${e.details ? ' <small class="muted">' + esc(e.details) + '</small>' : ''}</td><td class="nowrap">${esc(e.validUntil || '–')}</td>
-      <td>${e.status === 'void' ? '<span class="rate na">panaikinta</span>' : validWarn(e) ? '<span class="rate low">galioja</span>' : '<span class="rate na">nebegalioja</span>'}</td><td><button class="btn small" data-act="reg-doc" data-rid="${e.id}">.docx</button></td></tr>`).join('');
-    return `<h4 class="card-sec">Įspėjimai ${vc ? `<span class="rate ${vc >= 2 ? 'low' : 'mid'}">galiojančių: ${vc}</span>` : ''}</h4>
-      ${rows ? `<div class="table-wrap"><table><thead><tr><th>Nr.</th><th>Data</th><th>Dėl ko</th><th>Galioja iki</th><th>Būsena</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : st === 'loading' ? '<p class="muted">Kraunama…</p>' : '<p class="muted">Įspėjimų nėra.</p>'}
+    const vc = validCount(s.id);
+    const docs = E.filter((e) => e.studentId === s.id);
+    const rows = docs.map((e) => `<tr><td class="nowrap">${esc(e.docNo)}</td><td>${esc(kname(e.kind))}</td><td class="nowrap">${esc(e.date)}</td>
+      <td>${(e.reasons || []).map(esc).join('; ') || '–'}${e.details ? ' <small class="muted">' + esc(e.details) + '</small>' : ''}</td><td class="nowrap">${esc(e.validUntil || '–')}</td>
+      <td>${e.status === 'void' ? '<span class="rate na">panaikinta</span>' : e.kind === 'warn' && !validWarn(e) ? '<span class="rate na">nebegalioja</span>' : '<span class="rate good">galioja</span>'}</td>
+      <td><button class="btn small" data-act="reg-doc" data-rid="${e.id}">.docx</button></td></tr>`).join('');
+    return `<h4 class="card-sec">Registro dokumentai (${docs.length}) ${vc ? `<span class="rate ${vc >= 2 ? 'low' : 'mid'}">galiojančių įspėjimų: ${vc}</span>` : ''}</h4>
+      ${rows ? `<div class="table-wrap"><table><thead><tr><th>Nr.</th><th>Tipas</th><th>Data</th><th>Dėl ko / pastabos</th><th>Galioja iki</th><th>Būsena</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : st === 'loading' || st === 'idle' ? '<p class="muted">Kraunama…</p>' : st === 'err' ? `<p class="error">${esc(err)}</p>` : '<p class="muted">Su mokiniu susijusių registro dokumentų nėra.</p>'}
       ${vc >= 2 ? '<p class="error">Du galiojantys įspėjimai – pagal įstatų 6.2.1 p. yra pagrindas svarstyti šalinimą.</p>' : ''}
       ${Auth.can('register.edit') ? `<p><button type="button" class="btn" data-act="reg-warn" data-sid="${s.id}">Skirti įspėjimą</button></p>` : ''}`;
   }
