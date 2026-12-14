@@ -96,7 +96,6 @@ export default handler(async (req, res, body) => {
         FROM attendance_limit_overrides o JOIN classes c ON c.id = o.class_id
         WHERE o.id = ${id} AND o.status = 'pending'`;
       if (!request) throw new HttpError(409, 'Prašymas jau išspręstas arba neberastas.');
-      if (request.requester_id === me.id) throw new HttpError(403, 'Negalite patvirtinti savo paties prašymo.');
       const status = decision === 'approve' ? 'approved' : 'rejected';
       const [updated] = await sql`UPDATE attendance_limit_overrides
         SET status = ${status}, decided_by = ${me.id}, decided_by_name = ${me.name}, decided_at = now()
