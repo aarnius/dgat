@@ -140,22 +140,24 @@
           }).join('') + '</div></div>';
         }
 
-        var absences = d.absences || [], excuses = d.excuses || [];
+        var absences = d.absences || [], activityAbsences = d.activityAbsences || [], excuses = d.excuses || [];
         var absenceOpts = absences.map(function (x) {
-          return '<option value="' + esc(x.classId) + '|' + esc(x.d) + '">' + esc(dateLong(x.d)) + ' · ' + esc(x.className) + '</option>';
+          return '<option value="day|' + esc(x.classId) + '|' + esc(x.d) + '">' + esc(dateLong(x.d)) + ' · ' + esc(x.className) + '</option>';
+        }).join('') + activityAbsences.map(function (x) {
+          return '<option value="activity|' + esc(x.sessionId) + '">' + esc(dateLong(x.d)) + ' · ' + esc(x.activityName) + ' · ' + esc(x.className) + '</option>';
         }).join('');
         var excuseRows = excuses.map(function (x) {
           var status = x.status === 'approved' ? ['Patvirtinta', 'var(--p)'] : x.status === 'rejected' ? ['Atmesta', 'var(--a)'] : ['Laukiama', 'var(--l)'];
           var review = x.reviewer ? '<small>' + (x.status === 'approved' ? 'Patvirtino ' : 'Atmetė ') + esc(x.reviewer) + (x.decidedAt ? ' · ' + esc(new Date(x.decidedAt).toLocaleDateString('lt-LT')) : '') + '</small>' : '';
-          return '<div class="row"><span class="d">' + esc(dateLt(x.d)) + '</span><span class="t"><b>' + esc(x.className) + '</b><small>' + esc(x.reason) + '</small>' +
+          return '<div class="row"><span class="d">' + esc(dateLt(x.d)) + '</span><span class="t"><b>' + esc(x.activityName || x.className) + '</b>' + (x.activityName ? '<small>' + esc(x.className) + '</small>' : '') + '<small>' + esc(x.reason) + '</small>' +
             (x.status === 'rejected' && x.decisionReason ? '<small><b>Atmetimo priežastis:</b> ' + esc(x.decisionReason) + '</small>' : '') + review +
             '</span><span class="excuse-status" style="color:' + status[1] + '">' + status[0] + '</span></div>';
         }).join('');
-        h += '<div class="card"><h2>Pasiteisinimai</h2><p class="sub">Pateikite pasiteisinimą už praleidimą, kurį lankomumo žurnale pažymėjo tarybos narys ar mokytojas. Sprendimą matysite čia.</p>' +
-          (absences.length ? '<form id="excuseForm" class="excuse-form"><label>Praleidimas<select name="absence" required><option value="">Pasirinkite datą</option>' + absenceOpts + '</select></label>' +
+        h += '<div class="card"><h2>Pasiteisinimai</h2><p class="sub">Pateikite pasiteisinimą už praleistą komiteto susitikimą arba veiklą. Veiklos pasiteisinimą galima pateikti iki nustatyto termino. Sprendimą matysite čia.</p>' +
+          (absenceOpts ? '<form id="excuseForm" class="excuse-form"><label>Praleidimas<select name="absence" required><option value="">Pasirinkite datą arba veiklą</option>' + absenceOpts + '</select></label>' +
             '<label>Pasiteisinimo priežastis<textarea name="reason" maxlength="1000" required placeholder="Trumpai paaiškinkite praleidimo priežastį"></textarea></label>' +
             '<div><button class="btn primary" type="submit">Pateikti pasiteisinimą</button><span id="excuseMsg" class="muted" role="status" style="margin-left:10px"></span></div></form>' :
-            '<p class="muted">Šiuo metu nėra pasiteisinti tinkamų praleidimų.</p>') +
+            '<p class="muted">Šiuo metu nėra pasiteisinti tinkamų praleidimų ar veiklų.</p>') +
           '<h3 style="margin:18px 0 10px">Pateikti prašymai</h3>' + (excuseRows ? '<div class="list">' + excuseRows + '</div>' : '<p class="muted">Prašymų dar nepateikėte.</p>') + '</div>';
 
         var hist = d.history.filter(function (x) { return !onlyIssues || x.s !== 'P'; });
@@ -185,10 +187,13 @@
         ev.preventDefault();
         var form = ev.currentTarget, msg = document.getElementById('excuseMsg'), btn = form.querySelector('button[type="submit"]');
         var parts = form.elements.absence.value.split('|');
-        if (parts.length !== 2) { msg.textContent = 'Pasirinkite praleidimo datą.'; return; }
+        if ((parts[0] === 'activity' && parts.length !== 2) || (parts[0] === 'day' && parts.length !== 3)) { msg.textContent = 'Pasirinkite praleidimą arba veiklą.'; return; }
+        var payload = parts[0] === 'activity'
+          ? { action: 'excuse-submit', activitySessionId: parts[1], reason: form.elements.reason.value }
+          : { action: 'excuse-submit', classId: parts[1], d: parts[2], reason: form.elements.reason.value };
         btn.disabled = true; msg.textContent = 'Siunčiama…';
         fetch('/api/student', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'excuse-submit', classId: parts[0], d: parts[1], reason: form.elements.reason.value }) })
+          body: JSON.stringify(payload) })
           .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || 'Nepavyko pateikti pasiteisinimo.'); return j; }); })
           .then(function () { return fetch('/api/student', { credentials: 'same-origin' }).then(function (r) { return r.json(); }); })
           .then(function (j) { if (!j.student) throw new Error('Prisijungimo sesija nebegalioja.'); data = j.student; draw(); })

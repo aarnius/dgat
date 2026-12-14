@@ -1,6 +1,6 @@
 /* Mokinių paskyros: prisijungiama vartotojo vardu ir slaptažodžiu; išduotas kodas naudojamas vieną kartą paskyrai sukurti arba slaptažodžiui atkurti. */
 import crypto from 'node:crypto';
-import { db, handler, HttpError, getUser, requirePerm, str, logEvent, logQ, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE, featureEnabled, readToken } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, str, logEvent, logQ, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE, featureEnabled, activityExcuseWindowHours, readToken } from '../lib/server.js';
 import { transport, sendMail } from '../lib/mail.js';
 
 const EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
@@ -48,7 +48,8 @@ const rateOf = (t) => { const den = t.P + t.L + t.A; return den ? Math.round(((t
 async function myData(sql, sid) {
   const [s] = await sql`SELECT first_name AS first, last_name AS last, grade FROM students WHERE id = ${sid}`;
   if (!s) return null;
-  const [coms, recs, arecs, upcoming, absences, excuses, [{ today }], photo] = await Promise.all([
+  const windowHours = await activityExcuseWindowHours(sql);
+  const [coms, recs, arecs, upcoming, absences, activityAbsences, excuses, [{ today }], photo] = await Promise.all([
     sql`SELECT c.id, c.name FROM student_classes sc JOIN classes c ON c.id = sc.class_id WHERE sc.student_id = ${sid}`,
     sql`SELECT r.class_id AS c, r.d, r.s, COALESCE(NULLIF(u.name, ''), r.by_name) AS by, r.by_id AS "byId", r.marked_at AS at FROM records r LEFT JOIN users u ON u.id = r.by_id WHERE r.student_id = ${sid} AND r.s <> ''
         AND r.class_id IN (SELECT class_id FROM student_classes WHERE student_id = ${sid})`,
@@ -67,10 +68,27 @@ async function myData(sql, sid) {
         WHERE r.student_id = ${sid} AND r.s = 'A'
           AND r.class_id IN (SELECT class_id FROM student_classes WHERE student_id = ${sid})
         ORDER BY r.d DESC LIMIT 200`,
-    sql`SELECT e.id, e.class_id AS "classId", c.name AS "className", e.d, e.reason, e.status,
+    sql`SELECT ses.id AS "sessionId", ses.d, ses.t_from AS "from", ses.t_to AS "to",
+          a.name AS "activityName", a.class_id AS "classId", c.name AS "className"
+        FROM activity_sessions ses JOIN activities a ON a.id = ses.activity_id JOIN classes c ON c.id = a.class_id
+        LEFT JOIN activity_records ar ON ar.session_id = ses.id AND ar.student_id = ${sid}
+        WHERE a.class_id IN (SELECT class_id FROM student_classes WHERE student_id = ${sid})
+          AND (ar.s IS NULL OR ar.s IN ('', 'A'))
+          AND (NOT EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = a.id)
+               OR EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = a.id AND x.student_id = ${sid}))
+          AND now() >= ((ses.d || ' ' || COALESCE(NULLIF(ses.t_from, ''), '00:00'))::timestamp AT TIME ZONE 'Europe/Vilnius')
+          AND now() <= (((ses.d || ' ' || COALESCE(NULLIF(ses.t_to, ''), '23:59'))::timestamp AT TIME ZONE 'Europe/Vilnius')
+            + (${windowHours} * interval '1 hour'))
+          AND NOT EXISTS (SELECT 1 FROM student_excuses e WHERE e.student_id = ${sid}
+            AND e.session_id = ses.id AND e.status IN ('pending', 'approved'))
+        ORDER BY ses.d DESC, ses.t_from DESC LIMIT 200`,
+    sql`SELECT e.id, e.session_id AS "sessionId", a.name AS "activityName",
+          e.class_id AS "classId", c.name AS "className", e.d, e.reason, e.status,
           e.created_at AS "createdAt", e.decided_at AS "decidedAt",
           COALESCE(NULLIF(u.name, ''), e.decided_by_name) AS reviewer, e.decision_reason AS "decisionReason"
         FROM student_excuses e JOIN classes c ON c.id = e.class_id
+        LEFT JOIN activity_sessions ses ON ses.id = e.session_id
+        LEFT JOIN activities a ON a.id = ses.activity_id
         LEFT JOIN users u ON u.id = e.decided_by
         WHERE e.student_id = ${sid} ORDER BY e.created_at DESC LIMIT 100`,
     sql`SELECT (now() AT TIME ZONE 'Europe/Vilnius')::date::text AS today`,
@@ -103,7 +121,7 @@ async function myData(sql, sid) {
     name: [s.first, s.last].filter(Boolean).join(' '), grade: s.grade || '', today,
     total, committees, streak,
     risk: { low: total.rate != null && total.rate < RISK_RATE && den >= RISK_MIN, streak: streak >= RISK_STREAK ? streak : 0, limit: RISK_RATE },
-    history: shown, markers: Object.fromEntries(mph.map((r) => [r.id, Number(r.t)])), upcoming, absences, excuses,
+    history: shown, markers: Object.fromEntries(mph.map((r) => [r.id, Number(r.t)])), upcoming, absences, activityAbsences, excuses,
   };
 }
 
@@ -260,22 +278,46 @@ export default handler(async (req, res, body) => {
     case 'excuse-submit': {
       const sid = await studentIdFor(sql, req);
       if (!sid) throw new HttpError(401, 'Prisijunkite savo mokinio paskyra, kad pateiktumėte pasiteisinimą.');
+      const activitySessionId = str(body.activitySessionId, 40);
       const classId = str(body.classId, 40), d = str(body.d, 10), reason = str(body.reason, 1000);
-      if (!ID_RE.test(classId) || !DATE_RE.test(d) || Number.isNaN(Date.parse(d + 'T00:00:00Z')) || new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) !== d) {
-        throw new HttpError(400, 'Pasirinkite tinkamą praleidimo datą.');
-      }
       if (!reason) throw new HttpError(400, 'Parašykite pasiteisinimo priežastį.');
-      const [absence] = await sql`SELECT s.first_name AS first, s.last_name AS last, c.name AS committee FROM records r
-        JOIN student_classes sc ON sc.student_id = r.student_id AND sc.class_id = r.class_id
-        JOIN students s ON s.id = r.student_id JOIN classes c ON c.id = r.class_id
-        WHERE r.student_id = ${sid} AND r.class_id = ${classId} AND r.d = ${d} AND r.s = 'A'`;
-      if (!absence) throw new HttpError(400, 'Pasiteisinti galima tik jau pažymėtą praleidimą.');
+      let absence;
+      if (activitySessionId) {
+        if (!ID_RE.test(activitySessionId)) throw new HttpError(400, 'Pasirinkite tinkamą veiklą.');
+        const windowHours = await activityExcuseWindowHours(sql);
+        [absence] = await sql`SELECT s.first_name AS first, s.last_name AS last, c.name AS committee,
+            a.name AS activity_name, ses.d, ses.id AS session_id, a.class_id
+          FROM activity_sessions ses JOIN activities a ON a.id = ses.activity_id JOIN classes c ON c.id = a.class_id
+          JOIN students s ON s.id = ${sid}
+          WHERE ses.id = ${activitySessionId}
+            AND a.class_id IN (SELECT class_id FROM student_classes WHERE student_id = ${sid})
+            AND (NOT EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = a.id)
+                 OR EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = a.id AND x.student_id = ${sid}))
+            AND NOT EXISTS (SELECT 1 FROM activity_records ar WHERE ar.session_id = ses.id
+              AND ar.student_id = ${sid} AND ar.s NOT IN ('', 'A'))
+            AND now() >= ((ses.d || ' ' || COALESCE(NULLIF(ses.t_from, ''), '00:00'))::timestamp AT TIME ZONE 'Europe/Vilnius')
+            AND now() <= (((ses.d || ' ' || COALESCE(NULLIF(ses.t_to, ''), '23:59'))::timestamp AT TIME ZONE 'Europe/Vilnius')
+              + (${windowHours} * interval '1 hour'))`;
+        if (!absence) throw new HttpError(400, 'Veiklos pasiteisinimo terminas baigėsi arba šiai veiklai pasiteisinti negalima.');
+      } else {
+        if (!ID_RE.test(classId) || !DATE_RE.test(d) || Number.isNaN(Date.parse(d + 'T00:00:00Z')) || new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) !== d) {
+          throw new HttpError(400, 'Pasirinkite tinkamą praleidimo datą.');
+        }
+        [absence] = await sql`SELECT s.first_name AS first, s.last_name AS last, c.name AS committee FROM records r
+          JOIN student_classes sc ON sc.student_id = r.student_id AND sc.class_id = r.class_id
+          JOIN students s ON s.id = r.student_id JOIN classes c ON c.id = r.class_id
+          WHERE r.student_id = ${sid} AND r.class_id = ${classId} AND r.d = ${d} AND r.s = 'A'`;
+        if (!absence) throw new HttpError(400, 'Pasiteisinti galima tik jau pažymėtą praleidimą.');
+      }
       let request;
       try {
-        [request] = await sql`INSERT INTO student_excuses (id, student_id, class_id, d, reason)
-          VALUES (${newId('e')}, ${sid}, ${classId}, ${d}, ${reason}) RETURNING id`;
+        [request] = activitySessionId
+          ? await sql`INSERT INTO student_excuses (id, student_id, class_id, d, reason, session_id)
+              VALUES (${newId('e')}, ${sid}, ${absence.class_id}, ${absence.d}, ${reason}, ${activitySessionId}) RETURNING id`
+          : await sql`INSERT INTO student_excuses (id, student_id, class_id, d, reason)
+              VALUES (${newId('e')}, ${sid}, ${classId}, ${d}, ${reason}) RETURNING id`;
       } catch (e) {
-        if (/duplicate key|unique/i.test(String(e.message))) throw new HttpError(409, 'Šiai dienai jau pateiktas laukiantis pasiteisinimas.');
+        if (/duplicate key|unique/i.test(String(e.message))) throw new HttpError(409, 'Šiam praleidimui jau pateiktas laukiantis pasiteisinimas.');
         throw e;
       }
       try {
@@ -285,7 +327,7 @@ export default handler(async (req, res, body) => {
         if (recipients.length) {
           const base = (process.env.PUBLIC_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`).replace(/\/+$/, '');
           const name = [absence.first, absence.last].filter(Boolean).join(' ');
-          const text = `Pateiktas naujas mokinio pasiteisinimas.\n\nMokinys: ${name}\nKomitetas: ${absence.committee}\nData: ${d}\n\nPeržiūrėkite prašymą: ${base}/`;
+          const text = `Pateiktas naujas mokinio pasiteisinimas.\n\nMokinys: ${name}\nKomitetas: ${absence.committee}\n${absence.activity_name ? `Veikla: ${absence.activity_name}\n` : ''}Data: ${absence.d || d}\n\nPeržiūrėkite prašymą: ${base}/`;
           try {
             const tx = transport();
             for (const recipient of recipients) {
@@ -296,7 +338,7 @@ export default handler(async (req, res, body) => {
         }
       } catch (e) { console.error('student excuse notification', request.id, e.message); }
       await logEvent(sql, { id: sid, name: [absence.first, absence.last].filter(Boolean).join(' ') }, 'students',
-        `Pateiktas pasiteisinimas · ${d}`, [`Komitetas: ${absence.committee}`, 'Priežastis saugoma pasiteisinimų skiltyje']);
+        `Pateiktas pasiteisinimas · ${absence.d || d}`, [`Komitetas: ${absence.committee}`, ...(absence.activity_name ? [`Veikla: ${absence.activity_name}`] : []), 'Priežastis saugoma pasiteisinimų skiltyje']);
       return { ok: true, id: request.id };
     }
 
@@ -304,11 +346,14 @@ export default handler(async (req, res, body) => {
       const me = await getUser(req); requirePerm(me, 'excuses.view');
       const scope = me.classIds, status = str(body.status, 16);
       if (status && !['pending', 'approved', 'rejected'].includes(status)) throw new HttpError(400, 'Netinkamas būsenos filtras.');
-      const rows = await sql`SELECT e.id, e.student_id AS "studentId", s.first_name AS first, s.last_name AS last,
+      const rows = await sql`SELECT e.id, e.session_id AS "sessionId", a.name AS "activityName",
+          e.student_id AS "studentId", s.first_name AS first, s.last_name AS last,
           s.grade, e.class_id AS "classId", c.name AS "className", e.d, e.reason, e.status,
           e.created_at AS "createdAt", e.decided_at AS "decidedAt",
           COALESCE(NULLIF(u.name, ''), e.decided_by_name) AS reviewer, e.decision_reason AS "decisionReason"
         FROM student_excuses e JOIN students s ON s.id = e.student_id JOIN classes c ON c.id = e.class_id
+        LEFT JOIN activity_sessions ses ON ses.id = e.session_id
+        LEFT JOIN activities a ON a.id = ses.activity_id
         LEFT JOIN users u ON u.id = e.decided_by
         WHERE (${scope}::text[] IS NULL OR e.class_id = ANY(${scope}::text[]))
           AND (${status}::text = '' OR e.status = ${status})
@@ -389,7 +434,7 @@ export default handler(async (req, res, body) => {
       let result;
       if (decision === 'approve') {
         [result] = await sql`WITH pending AS MATERIALIZED (
-            SELECT id, student_id, class_id, d, reason FROM student_excuses
+            SELECT id, student_id, class_id, d, reason, session_id FROM student_excuses
             WHERE id = ${id} AND status = 'pending'
               AND (${scope}::text[] IS NULL OR class_id = ANY(${scope}::text[]))
             FOR UPDATE
@@ -397,10 +442,19 @@ export default handler(async (req, res, body) => {
             UPDATE records r SET s = 'E', n = p.reason, by_name = ${me.name}, by_id = ${me.id}, marked_at = now()
             FROM pending p WHERE r.student_id = p.student_id AND r.class_id = p.class_id AND r.d = p.d AND r.s = 'A'
             RETURNING r.student_id
+          ), activity_changed AS (
+            INSERT INTO activity_records (session_id, student_id, s, n, by_name, by_id, marked_at)
+            SELECT p.session_id, p.student_id, 'E', p.reason, ${me.name}, ${me.id}, now()
+            FROM pending p WHERE p.session_id IS NOT NULL
+            ON CONFLICT (session_id, student_id) DO UPDATE SET s = 'E', n = EXCLUDED.n,
+              by_name = EXCLUDED.by_name, by_id = EXCLUDED.by_id, marked_at = EXCLUDED.marked_at
+            WHERE activity_records.s IN ('', 'A')
+            RETURNING student_id
           ), decided AS (
             UPDATE student_excuses e SET status = 'approved', decided_at = now(), decided_by = ${me.id},
               decided_by_name = ${me.name}, decision_reason = ''
-            FROM pending p WHERE e.id = p.id AND e.status = 'pending' AND EXISTS (SELECT 1 FROM changed)
+            FROM pending p WHERE e.id = p.id AND e.status = 'pending'
+              AND (EXISTS (SELECT 1 FROM changed) OR EXISTS (SELECT 1 FROM activity_changed))
             RETURNING e.id, e.student_id, e.class_id, e.d
           ) SELECT * FROM decided`;
       } else {
@@ -411,7 +465,7 @@ export default handler(async (req, res, body) => {
           RETURNING id, student_id, class_id, d`;
       }
       if (!result) throw new HttpError(409, decision === 'approve'
-        ? 'Pasiteisinimas jau apdorotas arba lankomumo įrašas nebežymi praleidimo.'
+        ? 'Pasiteisinimas jau apdorotas arba lankomumas nebeleidžia jo patvirtinti.'
         : 'Pasiteisinimas jau apdorotas arba jo nėra.');
       await logEvent(sql, me, 'students', `Pasiteisinimas ${decision === 'approve' ? 'patvirtintas' : 'atmestas'} · ${result.d}`,
         [decision === 'approve' ? 'Pažymėta kaip pateisinta' : `Atmetimo priežastis: ${reason}`]);
