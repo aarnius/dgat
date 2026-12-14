@@ -501,7 +501,7 @@ function renderAttendance() {
     : !cur && !dayOk
     ? `<div class="notice no-print"><span>Šią dieną šiame komitete veiklos nėra, todėl lankomumo žymėti negalima.</span>${Auth.can('activities.create') && Auth.can('activities.view') ? '<button class="btn small primary" data-act="act-new-here">Sukurti veiklą</button>' : '<span class="muted">Kreipkitės į administratorių.</span>'}</div>` : '';
   const actions = `<button class="btn" data-act="print-page" data-what="print-day">${ICON.print} Spausdinti</button>` +
-    (canMark ? `${cur && Auth.can('qr.use') ? '<button class="btn" data-act="fast-check"' + ssAttr + '>Fast Check</button>' : ''}<button class="btn" data-act="${cur ? 'sclear' : 'clear-day'}"${ssAttr}>Išvalyti ${cur ? 'užsiėmimą' : 'dieną'}</button><button class="btn primary" data-act="${cur ? 'sall-present' : 'all-present'}"${ssAttr}>${ICON.check} Visi dalyvavo</button>` : '');
+    (canMark ? `${cur && Auth.can('qr.use') ? '<button class="btn" data-act="fast-check"' + ssAttr + '>QR lankomumas</button>' : ''}<button class="btn" data-act="${cur ? 'sclear' : 'clear-day'}"${ssAttr}>Išvalyti ${cur ? 'užsiėmimą' : 'dieną'}</button><button class="btn primary" data-act="${cur ? 'sall-present' : 'all-present'}"${ssAttr}>${ICON.check} Visi dalyvavo</button>` : '');
   app.innerHTML = head('Lankomumas', prettyDate(attDate), actions) +
     `<div class="card"><div class="print-only print-title"><h2>Lankomumas – ${esc(curClass().name)}${cur ? ' · ' + esc(cur.act.name) : ''}</h2><p>${prettyDate(attDate)}${cur && cur.from ? ' · ' + esc(Acts.hhmm(cur)) : ''}${cur && cur.act.teacherName ? ' · Atsakingas: ' + esc(cur.act.teacherName) : ''}${cur && cur.act.place ? ' · Vieta: ' + esc(cur.act.place) : ''}</p></div>
       <div class="date-bar">
@@ -546,11 +546,16 @@ function renderAdminFeatures() {
 async function openFastCheck(ssid) {
   const dlg = document.getElementById('fastDialog');
   if (!dlg) return;
-  dlg.innerHTML = `<form method="dialog" class="dlg fast-dlg"><div class="dlg-head"><h3>Fast Check</h3><button type="button" class="icon-btn" data-act="close-fast" aria-label="Uždaryti">&times;</button></div>
-    <p class="sub">Parodykite šį QR kodą mokiniams arba nuskenuokite mokinio asmeninį QR kodą.</p>
-    <div class="fast-grid" id="fast-grid">
-      <section><h4 class="card-sec">Susirinkimo QR</h4><div id="sessionQr" class="fast-qr"><p class="muted">Kraunama…</p></div></section>
-      <section><h4 class="card-sec">Skenuoti mokinio QR</h4><div id="fastReader" class="fast-reader"></div><p id="fastScanStatus" class="muted fast-status">Paspauskite „Įjungti kamerą“.</p><button type="button" class="btn small primary" id="fastStart">Įjungti kamerą</button></section>
+  dlg.innerHTML = `<form method="dialog" class="dlg fast-dlg"><div class="dlg-head"><h3>Žymėti lankomumą QR kodu</h3><button type="button" class="icon-btn" data-act="close-fast" aria-label="Uždaryti">&times;</button></div>
+    <p class="sub">Pasirinkite, kaip žymėsite šio užsiėmimo lankomumą.</p>
+    <div class="fast-modes" id="fast-modes" hidden>
+      <button type="button" class="btn" data-fast-mode="show">Mokiniai skenuoja QR kodą</button>
+      <button type="button" class="btn" data-fast-mode="scan">Skenuoti mokinio QR kodą</button>
+    </div>
+    <div id="fast-grid">
+      <section id="fast-show-panel" hidden><h4 class="card-sec">Mokinių skenuojamas užsiėmimo QR kodas</h4><div id="sessionQr" class="fast-qr"><p class="muted">Kraunama…</p></div>
+        <p class="sub">Parodykite šį kodą mokiniams. Jie turi prisijungti prie savo paskyros ir nuskenuoti jį.</p></section>
+      <section id="fast-scan-panel" hidden><h4 class="card-sec">Skenuoti mokinio QR kodą</h4><div id="fastReader" class="fast-reader"></div><p id="fastScanStatus" class="muted fast-status">Paspauskite „Įjungti kamerą“.</p><button type="button" class="btn small primary" id="fastStart">Įjungti kamerą</button></section>
     </div></form>`;
   dlg.showModal();
   dlg.oncancel = (ev) => { ev.preventDefault(); closeFastCheck(); };
@@ -563,13 +568,40 @@ async function openFastCheck(ssid) {
       document.getElementById('fast-grid').innerHTML = '<div class="card empty" style="grid-column:1/-1"><h3>QR Fast Check išjungta</h3><p>Šiuo metu QR lankomumo žymėjimas nevyksta. Funkciją gali įjungti ADMIN skiltyje turintis leidimą administratorius.</p></div>';
       return;
     }
-    const j = await api('/api/qr?type=session&id=' + encodeURIComponent(ssid));
-    document.getElementById('sessionQr').innerHTML = `<img src="${j.dataUrl}" alt="Susirinkimo QR kodas">`;
   } catch (e) {
     const grid = document.getElementById('fast-grid');
     if (grid) grid.innerHTML = `<div class="card empty" style="grid-column:1/-1"><h3>QR Fast Check nepasiekiama</h3><p>${esc(e.message)}</p></div>`;
     return;
   }
+
+  const modes = document.getElementById('fast-modes');
+  const showPanel = document.getElementById('fast-show-panel');
+  const scanPanel = document.getElementById('fast-scan-panel');
+  modes.hidden = false;
+  modes.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-fast-mode]');
+    if (!button) return;
+    const showQr = button.dataset.fastMode === 'show';
+    showPanel.hidden = !showQr;
+    scanPanel.hidden = showQr;
+    modes.querySelectorAll('[data-fast-mode]').forEach((item) => {
+      item.classList.toggle('primary', item === button);
+      item.setAttribute('aria-pressed', String(item === button));
+    });
+    if (showQr && !document.querySelector('#sessionQr img') && !document.getElementById('sessionQr').dataset.loading) {
+      const qr = document.getElementById('sessionQr');
+      qr.dataset.loading = 'true';
+      qr.innerHTML = '<p class="muted">Kraunama…</p>';
+      try {
+        const j = await api('/api/qr?type=session&id=' + encodeURIComponent(ssid));
+        qr.innerHTML = `<img src="${j.dataUrl}" alt="Užsiėmimo QR kodas">`;
+      } catch (e) {
+        qr.innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+      } finally {
+        delete qr.dataset.loading;
+      }
+    }
+  });
 
   const recently = new Set();
   const markStudent = async (text) => {
