@@ -500,8 +500,10 @@ function renderAttendance() {
     ? '<div class="notice no-print"><span>Ši veikla jau įvyko, todėl lankomumo keisti negalima. Prireikus kreipkitės į administratorių.</span></div>'
     : !cur && !dayOk
     ? `<div class="notice no-print"><span>Šią dieną šiame komitete veiklos nėra, todėl lankomumo žymėti negalima.</span>${Auth.can('activities.create') && Auth.can('activities.view') ? '<button class="btn small primary" data-act="act-new-here">Sukurti veiklą</button>' : '<span class="muted">Kreipkitės į administratorių.</span>'}</div>` : '';
+  const canQr = canMark && Auth.can('qr.use') && (cur || attDate === today());
+  const qrAttr = cur ? ssAttr : ` data-cid="${cid}" data-day="${attDate}"`;
   const actions = `<button class="btn" data-act="print-page" data-what="print-day">${ICON.print} Spausdinti</button>` +
-    (canMark ? `${cur && Auth.can('qr.use') ? '<button class="btn" data-act="fast-check"' + ssAttr + '>QR lankomumas</button>' : ''}<button class="btn" data-act="${cur ? 'sclear' : 'clear-day'}"${ssAttr}>Išvalyti ${cur ? 'užsiėmimą' : 'dieną'}</button><button class="btn primary" data-act="${cur ? 'sall-present' : 'all-present'}"${ssAttr}>${ICON.check} Visi dalyvavo</button>` : '');
+    (canMark ? `${canQr ? '<button class="btn" data-act="fast-check"' + qrAttr + '>QR lankomumas</button>' : ''}<button class="btn" data-act="${cur ? 'sclear' : 'clear-day'}"${ssAttr}>Išvalyti ${cur ? 'užsiėmimą' : 'dieną'}</button><button class="btn primary" data-act="${cur ? 'sall-present' : 'all-present'}"${ssAttr}>${ICON.check} Visi dalyvavo</button>` : '');
   app.innerHTML = head('Lankomumas', prettyDate(attDate), actions) +
     `<div class="card"><div class="print-only print-title"><h2>Lankomumas – ${esc(curClass().name)}${cur ? ' · ' + esc(cur.act.name) : ''}</h2><p>${prettyDate(attDate)}${cur && cur.from ? ' · ' + esc(Acts.hhmm(cur)) : ''}${cur && cur.act.teacherName ? ' · Atsakingas: ' + esc(cur.act.teacherName) : ''}${cur && cur.act.place ? ' · Vieta: ' + esc(cur.act.place) : ''}</p></div>
       <div class="date-bar">
@@ -522,13 +524,43 @@ function renderAttendance() {
 }
 
 let fastScanner = null;
+let fastAudioContext = null;
 function closeFastCheck() {
   const dlg = document.getElementById('fastDialog');
   if (fastScanner) {
     try { fastScanner.stop().catch(() => {}); } catch (e) {}
     fastScanner = null;
   }
+  if (fastAudioContext) {
+    try { fastAudioContext.close().catch(() => {}); } catch (e) {}
+    fastAudioContext = null;
+  }
   if (dlg && dlg.open) dlg.close();
+}
+function prepareQrSuccessSound() {
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContext) return;
+  try {
+    fastAudioContext ||= new AudioContext();
+    if (fastAudioContext.state === 'suspended') fastAudioContext.resume().catch(() => {});
+  } catch (e) { fastAudioContext = null; }
+}
+function playQrSuccessSound() {
+  if (!fastAudioContext || fastAudioContext.state !== 'running') return;
+  try {
+    const now = fastAudioContext.currentTime;
+    const oscillator = fastAudioContext.createOscillator(), gain = fastAudioContext.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(740, now);
+    oscillator.frequency.setValueAtTime(988, now + 0.12);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.14, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+    oscillator.connect(gain);
+    gain.connect(fastAudioContext.destination);
+    oscillator.start(now);
+    oscillator.stop(now + 0.35);
+  } catch (e) {}
 }
 function renderAdminFeatures() {
   app.innerHTML = head('ADMIN', 'Funkcijų valdymas') + '<div class="card"><p class="muted">Kraunama…</p></div>';
@@ -543,19 +575,20 @@ function renderAdminFeatures() {
     if (view === 'admin') app.innerHTML = head('ADMIN', 'Funkcijų valdymas') + `<div class="card"><p class="muted">${esc(e.message)}</p></div>`;
   });
 }
-async function openFastCheck(ssid) {
+async function openFastCheck(ssid, classId, date) {
   const dlg = document.getElementById('fastDialog');
   if (!dlg) return;
+  const isDay = !ssid;
   dlg.innerHTML = `<form method="dialog" class="dlg fast-dlg"><div class="dlg-head"><h3>Žymėti lankomumą QR kodu</h3><button type="button" class="icon-btn" data-act="close-fast" aria-label="Uždaryti">&times;</button></div>
-    <p class="sub">Pasirinkite, kaip žymėsite šio užsiėmimo lankomumą.</p>
-    <div class="fast-modes" id="fast-modes" hidden>
-      <button type="button" class="btn" data-fast-mode="show">Mokiniai skenuoja QR kodą</button>
-      <button type="button" class="btn" data-fast-mode="scan">Skenuoti mokinio QR kodą</button>
-    </div>
+    <p class="sub">Pasirinkite, kaip žymėsite ${isDay ? 'dienos' : 'užsiėmimo'} lankomumą.</p>
     <div id="fast-grid">
-      <section id="fast-show-panel" hidden><h4 class="card-sec">Mokinių skenuojamas užsiėmimo QR kodas</h4><div id="sessionQr" class="fast-qr"><p class="muted">Kraunama…</p></div>
+      <section id="fast-show-panel"><h4 class="card-sec">Mokinių skenuojamas QR kodas</h4><div id="sessionQr" class="fast-qr"><p class="muted">Kraunama…</p></div>
         <p class="sub">Parodykite šį kodą mokiniams. Jie turi prisijungti prie savo paskyros ir nuskenuoti jį.</p></section>
       <section id="fast-scan-panel" hidden><h4 class="card-sec">Skenuoti mokinio QR kodą</h4><div id="fastReader" class="fast-reader"></div><p id="fastScanStatus" class="muted fast-status">Paspauskite „Įjungti kamerą“.</p><button type="button" class="btn small primary" id="fastStart">Įjungti kamerą</button></section>
+    </div>
+    <div class="fast-modes" id="fast-modes" hidden>
+      <button type="button" class="btn primary" data-fast-mode="show" aria-pressed="true">Rodyti QR kodą</button>
+      <button type="button" class="btn" data-fast-mode="scan" aria-pressed="false">Skenuoti mokinio QR kodą</button>
     </div></form>`;
   dlg.showModal();
   dlg.oncancel = (ev) => { ev.preventDefault(); closeFastCheck(); };
@@ -578,6 +611,24 @@ async function openFastCheck(ssid) {
   const showPanel = document.getElementById('fast-show-panel');
   const scanPanel = document.getElementById('fast-scan-panel');
   modes.hidden = false;
+  const loadSessionQr = async () => {
+    const qr = document.getElementById('sessionQr');
+    if (!qr || qr.querySelector('img') || qr.dataset.loading) return;
+    qr.dataset.loading = 'true';
+    qr.innerHTML = '<p class="muted">Kraunama…</p>';
+    try {
+      const qrUrl = isDay
+        ? `/api/qr?type=day&id=${encodeURIComponent(classId)}&date=${encodeURIComponent(date)}`
+        : `/api/qr?type=session&id=${encodeURIComponent(ssid)}`;
+      const j = await api(qrUrl);
+      qr.innerHTML = `<img src="${j.dataUrl}" alt="Lankomumo QR kodas">`;
+    } catch (e) {
+      qr.innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+    } finally {
+      delete qr.dataset.loading;
+    }
+  };
+  loadSessionQr();
   modes.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-fast-mode]');
     if (!button) return;
@@ -588,19 +639,7 @@ async function openFastCheck(ssid) {
       item.classList.toggle('primary', item === button);
       item.setAttribute('aria-pressed', String(item === button));
     });
-    if (showQr && !document.querySelector('#sessionQr img') && !document.getElementById('sessionQr').dataset.loading) {
-      const qr = document.getElementById('sessionQr');
-      qr.dataset.loading = 'true';
-      qr.innerHTML = '<p class="muted">Kraunama…</p>';
-      try {
-        const j = await api('/api/qr?type=session&id=' + encodeURIComponent(ssid));
-        qr.innerHTML = `<img src="${j.dataUrl}" alt="Užsiėmimo QR kodas">`;
-      } catch (e) {
-        qr.innerHTML = `<p class="muted">${esc(e.message)}</p>`;
-      } finally {
-        delete qr.dataset.loading;
-      }
-    }
+    if (showQr) await loadSessionQr();
   });
 
   const recently = new Set();
@@ -619,7 +658,10 @@ async function openFastCheck(ssid) {
     const status = document.getElementById('fastScanStatus');
     if (status) status.textContent = 'Žymima…';
     try {
-      const j = await api('/api/activities', { action: 'fast-student', sessionId: ssid, studentId });
+      const j = await api('/api/activities', isDay
+        ? { action: 'fast-student-day', classId, date, studentId }
+        : { action: 'fast-student', sessionId: ssid, studentId });
+      playQrSuccessSound();
       if (status) status.textContent = `${j.name} – pažymėtas dalyvavęs.`;
       toast(`${j.name} – dalyvavo`);
       render();
@@ -633,6 +675,7 @@ async function openFastCheck(ssid) {
   document.getElementById('fastStart').onclick = async () => {
     const status = document.getElementById('fastScanStatus');
     if (!window.Html5Qrcode) { if (status) status.textContent = 'Šiame įrenginyje QR skeneris neprieinamas.'; return; }
+    prepareQrSuccessSound();
     try {
       fastScanner = new Html5Qrcode('fastReader');
       await fastScanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 260 }, markStudent);
@@ -1132,11 +1175,11 @@ document.addEventListener('click', async (e) => {
   const act = el.dataset.act;
   const cid = state.currentClassId;
   if (ACT_PERM[act] && !Auth.can(ACT_PERM[act])) { toast('Neturite teisės atlikti šio veiksmo'); return; }
-  if (act === 'fast-check' && !Auth.can('activities.mark')) { toast('Neturite teisės žymėti lankomumo'); return; }
+  if (act === 'fast-check' && !Auth.can(el.dataset.ssid ? 'activities.mark' : 'attendance.mark')) { toast('Neturite teisės žymėti lankomumo'); return; }
   switch (act) {
     case 'tab': view = el.dataset.view; sel.clear(); UI.clearFilters(); Logs.reset(); Backups.reset(); Auth.invalidate(); Acts.closeReport(); render(); window.scrollTo(0, 0); Acts.refresh().then((ch) => { if (ch) render(); }); break;
     case 'go-attendance': view = 'attendance'; render(); break;
-    case 'fast-check': openFastCheck(el.dataset.ssid); break;
+    case 'fast-check': openFastCheck(el.dataset.ssid, el.dataset.cid, el.dataset.day); break;
     case 'close-fast': closeFastCheck(); break;
     case 'feature-qr-toggle':
       api('/api/features', { action: 'set', feature: 'qr_fast_check', enabled: el.dataset.enabled === 'true' })

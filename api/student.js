@@ -211,6 +211,35 @@ export default handler(async (req, res, body) => {
       return { ok: true, activityName: session.activity_name, date: session.d };
     }
 
+    case 'fast-check-day': {
+      const sid = await studentIdFor(sql, req);
+      if (!sid) throw new HttpError(401, 'Prisijunkite savo mokinio paskyra.');
+      if (!await featureEnabled(sql, 'qr_fast_check')) throw new HttpError(403, 'QR Fast Check funkcija šiuo metu išjungta.');
+      const classId = str(body.classId, 40), d = str(body.date, 10);
+      if (!ID_RE.test(classId) || !DATE_RE.test(d) || Number.isNaN(Date.parse(d + 'T00:00:00Z')) ||
+          new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) !== d) {
+        throw new HttpError(400, 'Netinkamas lankomumo kodas.');
+      }
+      const [{ today }] = await sql`SELECT (now() AT TIME ZONE 'Europe/Vilnius')::date::text AS today`;
+      if (d !== today) throw new HttpError(400, 'Dienos QR kodą galima naudoti tik šiandien.');
+      const [student] = await sql`SELECT s.first_name AS first, s.last_name AS last, c.name AS class_name
+        FROM students s JOIN student_classes sc ON sc.student_id = s.id JOIN classes c ON c.id = sc.class_id
+        WHERE s.id = ${sid} AND c.id = ${classId}`;
+      if (!student) throw new HttpError(403, 'Jūs nepriklausote šiam komitetui.');
+      const name = [student.first, student.last].filter(Boolean).join(' ');
+      await sql.transaction([
+        sql`INSERT INTO records (class_id, d, student_id, s, n, by_name, by_id, marked_at)
+          VALUES (${classId}, ${d}, ${sid}, 'P', '', ${'QR: ' + name}, ${sid}, now())
+          ON CONFLICT (class_id, d, student_id) DO UPDATE SET s = 'P',
+            by_name = CASE WHEN records.s IS DISTINCT FROM 'P' THEN EXCLUDED.by_name ELSE records.by_name END,
+            by_id = CASE WHEN records.s IS DISTINCT FROM 'P' THEN EXCLUDED.by_id ELSE records.by_id END,
+            marked_at = CASE WHEN records.s IS DISTINCT FROM 'P' THEN EXCLUDED.marked_at ELSE records.marked_at END`,
+        logQ(sql, { id: sid, name }, 'attendance',
+          `QR: pažymėtas dienos lankomumas · ${d}`, [`Komitetas: ${student.class_name}`, 'Būsena: Dalyvavo'], null),
+      ]);
+      return { ok: true, className: student.class_name, date: d };
+    }
+
     case 'excuse-submit': {
       const sid = await studentIdFor(sql, req);
       if (!sid) throw new HttpError(401, 'Prisijunkite savo mokinio paskyra, kad pateiktumėte pasiteisinimą.');

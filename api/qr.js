@@ -38,6 +38,23 @@ export default handler(async (req, res, body) => {
       throw new HttpError(403, 'Neturite prieigos prie šio komiteto.');
     }
     text = `${base}/mano?check=${encodeURIComponent(id)}`;
+  } else if (type === 'day') {
+    const me = await getUser(req);
+    requirePerm(me, 'attendance.mark');
+    requirePerm(me, 'qr.use');
+    const date = str(req.query?.date, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date + 'T00:00:00Z')) ||
+        new Date(date + 'T00:00:00Z').toISOString().slice(0, 10) !== date) {
+      throw new HttpError(400, 'Netinkama lankomumo data.');
+    }
+    const [{ d: today }] = await sql`SELECT (now() AT TIME ZONE 'Europe/Vilnius')::date::text AS d`;
+    if (date !== today) throw new HttpError(400, 'Dienos QR kodą galima naudoti tik šiandien.');
+    const [c] = await sql`SELECT id FROM classes WHERE id = ${id}`;
+    if (!c) throw new HttpError(404, 'Komitetas nerastas.');
+    if (me.classIds !== null && (!Array.isArray(me.classIds) || !me.classIds.includes(id))) {
+      throw new HttpError(403, 'Neturite prieigos prie šio komiteto.');
+    }
+    text = `${base}/mano?daycheck=${encodeURIComponent(id)}&date=${encodeURIComponent(date)}`;
   } else if (type === 'student') {
     const sid = await studentIdFor(sql, req);
     const me = await getUser(req);

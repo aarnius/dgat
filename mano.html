@@ -99,7 +99,7 @@
 
         h += '<div class="card"><h2>Mano Fast Check QR</h2><div class="myqr-card"><div class="myqr" id="myQr"><p class="muted">Kraunama…</p></div><div><p class="sub" style="margin:0">Parodykite šį kodą mokinių tarybos nariui, kad jis pažymėtų jūsų lankomumą susirinkime.</p></div></div></div>';
 
-        if (fastResult) h += '<div class="alert okbox"><span aria-hidden="true">✅</span><div><b>Lankomumas pažymėtas</b><p>„' + esc(fastResult.activityName) + '“ – pažymėta: dalyvavo.</p></div></div>';
+        if (fastResult) h += '<div class="alert okbox"><span aria-hidden="true">✅</span><div><b>Lankomumas pažymėtas</b><p>„' + esc(fastResult.activityName || fastResult.className) + '“' + (fastResult.date ? ' · ' + esc(fastResult.date) : '') + ' – pažymėta: dalyvavo.</p></div></div>';
 
         if (d.risk.low || d.risk.streak) {
           var msg = [];
@@ -189,10 +189,13 @@
           if (!x.ok) throw new Error(x.j.error || 'Klaida');
           if (!x.j.student) { location.replace('/'); return; }
           data = x.j.student;
-          var sid = new URL(location.href).searchParams.get('check');
-          if (!sid) { draw(); return; }
+          var params = new URL(location.href).searchParams;
+          var sid = params.get('check'), classId = params.get('daycheck'), date = params.get('date');
+          var checkBody = sid ? { action: 'fast-check', sessionId: sid }
+            : classId ? { action: 'fast-check-day', classId: classId, date: date } : null;
+          if (!checkBody) { draw(); return; }
           return fetch('/api/student', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'fast-check', sessionId: sid }) })
+            body: JSON.stringify(checkBody) })
             .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Nepavyko pažymėti lankomumo.'); return j; }); })
             .then(function (j) { fastResult = j; draw(); history.replaceState({}, '', '/mano'); })
             .catch(function (e) { fastResult = null; draw(); var alert = document.createElement('div'); alert.className = 'alert'; alert.innerHTML = '<span aria-hidden=\"true\">⚠️</span><div><b>Nepavyko pažymėti</b><p>' + esc(e.message) + '</p></div>'; root.prepend(alert); });
