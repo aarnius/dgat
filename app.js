@@ -525,8 +525,13 @@ function renderAttendance() {
 
 let fastScanner = null;
 let fastAudioContext = null;
+let fastQrTimer = null;
 function closeFastCheck() {
   const dlg = document.getElementById('fastDialog');
+  if (fastQrTimer) {
+    clearInterval(fastQrTimer);
+    fastQrTimer = null;
+  }
   if (fastScanner) {
     try { fastScanner.stop().catch(() => {}); } catch (e) {}
     fastScanner = null;
@@ -583,7 +588,7 @@ async function openFastCheck(ssid, classId, date) {
     <p class="sub">Pasirinkite, kaip žymėsite ${isDay ? 'dienos' : 'užsiėmimo'} lankomumą.</p>
     <div id="fast-grid">
       <section id="fast-show-panel"><h4 class="card-sec">Mokinių skenuojamas QR kodas</h4><div id="sessionQr" class="fast-qr"><p class="muted">Kraunama…</p></div>
-        <p class="sub">Parodykite šį kodą mokiniams. Jie turi prisijungti prie savo paskyros ir nuskenuoti jį.</p></section>
+        <p class="sub">Parodykite šį kodą mokiniams. Jie turi prisijungti prie savo paskyros ir nuskenuoti jį. Kodas atnaujinamas kas 30 sek.</p></section>
       <section id="fast-scan-panel" hidden><h4 class="card-sec">Skenuoti mokinio QR kodą</h4><div id="fastReader" class="fast-reader"></div><p id="fastScanStatus" class="muted fast-status">Paspauskite „Įjungti kamerą“.</p><button type="button" class="btn small primary" id="fastStart">Įjungti kamerą</button></section>
     </div>
     <div class="fast-modes" id="fast-modes" hidden>
@@ -606,29 +611,39 @@ async function openFastCheck(ssid, classId, date) {
     if (grid) grid.innerHTML = `<div class="card empty" style="grid-column:1/-1"><h3>QR Fast Check nepasiekiama</h3><p>${esc(e.message)}</p></div>`;
     return;
   }
+  if (!dlg.open) return;
 
   const modes = document.getElementById('fast-modes');
   const showPanel = document.getElementById('fast-show-panel');
   const scanPanel = document.getElementById('fast-scan-panel');
   modes.hidden = false;
+  const qrKey = isDay ? `day:${classId}:${date}` : `session:${ssid}`;
+  const qr = document.getElementById('sessionQr');
+  qr.dataset.qrKey = qrKey;
+  let qrHasLoaded = false;
+  let qrRequestId = 0;
   const loadSessionQr = async () => {
-    const qr = document.getElementById('sessionQr');
-    if (!qr || qr.querySelector('img') || qr.dataset.loading) return;
-    qr.dataset.loading = 'true';
-    qr.innerHTML = '<p class="muted">Kraunama…</p>';
+    if (!qr || qr.dataset.loading) return;
+    const requestId = String(++qrRequestId);
+    qr.dataset.loading = requestId;
+    if (!qr.querySelector('img')) qr.innerHTML = '<p class="muted">Kraunama…</p>';
     try {
-      const qrUrl = isDay
+      let qrUrl = isDay
         ? `/api/qr?type=day&id=${encodeURIComponent(classId)}&date=${encodeURIComponent(date)}`
         : `/api/qr?type=session&id=${encodeURIComponent(ssid)}`;
+      if (qrHasLoaded) qrUrl += '&refresh=1';
       const j = await api(qrUrl);
+      if (!dlg.open || qr.dataset.qrKey !== qrKey) return;
+      qrHasLoaded = true;
       qr.innerHTML = `<img src="${j.dataUrl}" alt="Lankomumo QR kodas">`;
     } catch (e) {
-      qr.innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+      if (dlg.open && qr.dataset.qrKey === qrKey) qr.innerHTML = `<p class="muted">${esc(e.message)}</p>`;
     } finally {
-      delete qr.dataset.loading;
+      if (qr.dataset.loading === requestId) delete qr.dataset.loading;
     }
   };
   loadSessionQr();
+  fastQrTimer = setInterval(loadSessionQr, 30000);
   modes.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-fast-mode]');
     if (!button) return;

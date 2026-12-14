@@ -1,6 +1,6 @@
 /* Mokinių paskyros: prisijungiama vartotojo vardu ir slaptažodžiu; išduotas kodas naudojamas vieną kartą paskyrai sukurti arba slaptažodžiui atkurti. */
 import crypto from 'node:crypto';
-import { db, handler, HttpError, getUser, requirePerm, str, logEvent, logQ, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE, featureEnabled } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, str, logEvent, logQ, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE, featureEnabled, readToken } from '../lib/server.js';
 import { transport, sendMail } from '../lib/mail.js';
 
 const EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
@@ -11,6 +11,14 @@ const MAX_CREATE = 100; /* tik kodų sukūrimas, be laiškų */
 const MAX_PHOTO = 120000; /* simboliais (base64), ~90 KB; naršyklė sumažina iki 256×256 */
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; /* 32 simboliai, be painiojamų (I, O, 0, 1) */
 const RISK_RATE = 80, RISK_MIN = 3, RISK_STREAK = 3;
+
+function requireAttendanceQrToken(token, type, id, date) {
+  const claims = readToken(str(token, 2048));
+  if (!claims || claims.p !== 'attendance-qr' || claims.t !== type || claims.i !== id ||
+      (type === 'day' && claims.d !== date)) {
+    throw new HttpError(400, 'QR kodas nebegalioja arba netinkamas. Nuskaitykite naują kodą.');
+  }
+}
 
 function newCode() {
   let s = '';
@@ -192,6 +200,7 @@ export default handler(async (req, res, body) => {
       if (!await featureEnabled(sql, 'qr_fast_check')) throw new HttpError(403, 'QR Fast Check funkcija šiuo metu išjungta.');
       const sessionId = str(body.sessionId, 40);
       if (!ID_RE.test(sessionId)) throw new HttpError(400, 'Netinkamas susirinkimo kodas.');
+      requireAttendanceQrToken(body.qrToken, 'session', sessionId);
       const [session] = await sql`SELECT ses.id, ses.d, a.id AS activity_id, a.class_id, c.name AS class_name, a.name AS activity_name
         FROM activity_sessions ses JOIN activities a ON a.id = ses.activity_id JOIN classes c ON c.id = a.class_id
         WHERE ses.id = ${sessionId}`;
@@ -227,6 +236,7 @@ export default handler(async (req, res, body) => {
           new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) !== d) {
         throw new HttpError(400, 'Netinkamas lankomumo kodas.');
       }
+      requireAttendanceQrToken(body.qrToken, 'day', classId, d);
       const [{ today }] = await sql`SELECT (now() AT TIME ZONE 'Europe/Vilnius')::date::text AS today`;
       if (d !== today) throw new HttpError(400, 'Dienos QR kodą galima naudoti tik šiandien.');
       const [student] = await sql`SELECT s.first_name AS first, s.last_name AS last, c.name AS class_name
