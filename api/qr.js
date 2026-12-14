@@ -1,5 +1,5 @@
 import QRCode from 'qrcode';
-import { db, handler, HttpError, getUser, requirePerm, studentIdFor, str, featureEnabled, logEvent, makeToken } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, studentIdFor, str, featureEnabled, activityExcuseWindowHours, logEvent, makeToken } from '../lib/server.js';
 
 export default handler(async (req, res, body) => {
   const sql = db();
@@ -7,9 +7,22 @@ export default handler(async (req, res, body) => {
     const me = await getUser(req);
     if (req.method === 'GET') {
       requirePerm(me, 'features.manage', 'qr.use');
-      return { qrFastCheck: await featureEnabled(sql, 'qr_fast_check') };
+      return {
+        qrFastCheck: await featureEnabled(sql, 'qr_fast_check'),
+        activityExcuseWindowHours: await activityExcuseWindowHours(sql),
+      };
     }
     requirePerm(me, 'features.manage');
+    if (body.action === 'set-activity-excuse-window') {
+      const hours = body.hours;
+      if (!Number.isInteger(hours) || hours < 0 || hours > 168) {
+        throw new HttpError(400, 'Terminas turi būti sveikas skaičius nuo 0 iki 168 valandų.');
+      }
+      await sql`INSERT INTO app_meta (key, val) VALUES ('feature:activity_excuse_window_hours', ${String(hours)})
+        ON CONFLICT (key) DO UPDATE SET val = EXCLUDED.val`;
+      await logEvent(sql, me, 'admin', `Veiklų pasiteisinimo terminas nustatytas: ${hours} val.`);
+      return { activityExcuseWindowHours: hours };
+    }
     if (body.action !== 'set' || str(body.feature, 40) !== 'qr_fast_check' || typeof body.enabled !== 'boolean') {
       throw new HttpError(400, 'Netinkamas funkcijos nustatymas.');
     }

@@ -354,7 +354,7 @@ const ACT_PERM = {
   'act-new': 'activities.create', 'act-new-here': 'activities.create', 'act-edit': 'activities.edit', 'act-del': 'activities.delete', 'sess-new': 'activities.edit', 'sess-edit': 'activities.edit', 'sess-del': 'activities.edit',
   'act-report': 'activities.report', 'act-export': 'activities.report', 'act-print': 'activities.report', smark: 'activities.mark', 'sall-present': 'activities.mark', sclear: 'activities.mark',
   'fast-check': 'qr.use',
-  'feature-qr-toggle': 'features.manage',
+  'feature-qr-toggle': 'features.manage', 'activity-excuse-window-save': 'features.manage',
   mark: 'attendance.mark', 'all-present': 'attendance.mark', 'clear-day': 'attendance.mark',
   'add-student': 'students.edit', 'edit-student': 'students.edit', 'delete-student': 'students.delete',
   'open-import': 'students.import', 'do-import': 'students.import', template: 'students.import',
@@ -575,7 +575,11 @@ function renderAdminFeatures() {
     app.innerHTML = head('ADMIN', 'Funkcijų valdymas') +
       `<div class="card"><h2>QR Fast Check</h2><p class="sub">Kai funkcija išjungta, susirinkimo ir mokinio QR kodai neveikia, o lankomumas QR būdu nežymimas.</p>
         <div class="feature-row"><div><b>Būsena</b><p class="sub">${enabled ? 'Funkcija įjungta' : 'Funkcija išjungta'}</p></div>
-          <button class="btn ${enabled ? '' : 'primary'}" data-act="feature-qr-toggle" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Išjungti QR' : 'Įjungti QR'}</button></div></div>`;
+          <button class="btn ${enabled ? '' : 'primary'}" data-act="feature-qr-toggle" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Išjungti QR' : 'Įjungti QR'}</button></div></div>
+      <div class="card"><h2>Veiklų pasiteisinimai</h2><p class="sub">Mokinys gali pateikti veiklos pasiteisinimą ir nepažymėjus lankomumo. Nustatykite, kiek valandų po veiklos pabaigos dar leidžiama pateikti prašymą. Pasiteisinimus ir toliau tvirtina administratorius.</p>
+        <div class="feature-row"><label for="activityExcuseWindowHours"><b>Terminas po veiklos pabaigos (val.)</b>
+          <input id="activityExcuseWindowHours" type="number" min="0" max="168" step="1" value="${settings.activityExcuseWindowHours}" style="width:110px;margin-top:8px"></label>
+          <button class="btn primary" data-act="activity-excuse-window-save">Išsaugoti</button></div></div>`;
   }).catch((e) => {
     if (view === 'admin') app.innerHTML = head('ADMIN', 'Funkcijų valdymas') + `<div class="card"><p class="muted">${esc(e.message)}</p></div>`;
   });
@@ -1201,6 +1205,15 @@ document.addEventListener('click', async (e) => {
         .then((r) => { toast(r.qrFastCheck ? 'QR Fast Check įjungta' : 'QR Fast Check išjungta'); renderAdminFeatures(); })
         .catch((e) => toast(e.message));
       break;
+    case 'activity-excuse-window-save': {
+      const input = document.getElementById('activityExcuseWindowHours');
+      const hours = input && input.value.trim() ? Number(input.value) : NaN;
+      if (!Number.isInteger(hours) || hours < 0 || hours > 168) { toast('Įveskite sveiką skaičių nuo 0 iki 168 valandų'); break; }
+      api('/api/features', { action: 'set-activity-excuse-window', hours })
+        .then((r) => { toast(`Veiklų pasiteisinimo terminas: ${r.activityExcuseWindowHours} val.`); renderAdminFeatures(); })
+        .catch((e) => toast(e.message));
+      break;
+    }
     case 'theme':
       try { localStorage.setItem(THEME_KEY, currentTheme() === 'dark' ? 'light' : 'dark'); } catch (err) { /* ignore */ }
       applyTheme(); render(); break;
