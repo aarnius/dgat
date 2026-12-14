@@ -1,6 +1,6 @@
 /* Mokinių paskyros: prisijungiama vartotojo vardu ir slaptažodžiu; išduotas kodas naudojamas vieną kartą paskyrai sukurti arba slaptažodžiui atkurti. */
 import crypto from 'node:crypto';
-import { db, handler, HttpError, getUser, requirePerm, str, logEvent, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, str, logEvent, logQ, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE } from '../lib/server.js';
 import { transport, sendMail } from '../lib/mail.js';
 
 const EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
@@ -178,6 +178,37 @@ export default handler(async (req, res, body) => {
     case 'logout':
       res.setHeader('Set-Cookie', clearStudentCookie());
       return { ok: true };
+
+    case 'fast-check': {
+      const sid = await studentIdFor(sql, req);
+      if (!sid) throw new HttpError(401, 'Prisijunkite savo mokinio paskyra.');
+      const sessionId = str(body.sessionId, 40);
+      if (!ID_RE.test(sessionId)) throw new HttpError(400, 'Netinkamas susirinkimo kodas.');
+      const [session] = await sql`SELECT ses.id, ses.d, a.id AS activity_id, a.class_id, c.name AS class_name, a.name AS activity_name
+        FROM activity_sessions ses JOIN activities a ON a.id = ses.activity_id JOIN classes c ON c.id = a.class_id
+        WHERE ses.id = ${sessionId}`;
+      if (!session) throw new HttpError(404, 'Susirinkimas nerastas.');
+      const [{ d }] = await sql`SELECT (now() AT TIME ZONE 'Europe/Vilnius')::date::text AS d`;
+      if (session.d !== d) throw new HttpError(400, 'Greitasis patikrinimas galimas tik šios dienos susirinkimui.');
+      const [eligible] = await sql`SELECT 1 AS x FROM student_classes sc
+        WHERE sc.student_id = ${sid} AND sc.class_id = ${session.class_id}
+          AND (NOT EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = ${session.activity_id})
+               OR EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = ${session.activity_id} AND x.student_id = ${sid}))`;
+      if (!eligible) throw new HttpError(403, 'Jūs nepriklausote šiam susirinkimui.');
+      const [student] = await sql`SELECT first_name AS first, last_name AS last FROM students WHERE id = ${sid}`;
+      const name = [student.first, student.last].filter(Boolean).join(' ');
+      await sql.transaction([
+        sql`INSERT INTO activity_records (session_id, student_id, s, n, by_name, by_id, marked_at)
+          VALUES (${sessionId}, ${sid}, 'P', '', ${'QR: ' + name}, ${sid}, now())
+          ON CONFLICT (session_id, student_id) DO UPDATE SET s = 'P',
+            by_name = CASE WHEN activity_records.s IS DISTINCT FROM 'P' THEN EXCLUDED.by_name ELSE activity_records.by_name END,
+            by_id = CASE WHEN activity_records.s IS DISTINCT FROM 'P' THEN EXCLUDED.by_id ELSE activity_records.by_id END,
+            marked_at = CASE WHEN activity_records.s IS DISTINCT FROM 'P' THEN EXCLUDED.marked_at ELSE activity_records.marked_at END`,
+        logQ(sql, { id: sid, name }, 'activities',
+          `QR: pažymėtas lankomumas „${session.activity_name}“ · ${session.d}`, ['Būsena: Dalyvavo', `Komitetas: ${session.class_name}`], null),
+      ]);
+      return { ok: true, activityName: session.activity_name, date: session.d };
+    }
 
     case 'excuse-submit': {
       const sid = await studentIdFor(sql, req);
