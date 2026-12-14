@@ -29,7 +29,7 @@ const ICON = {
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
 };
 
-let state = { classes: [], students: [], records: {}, currentClassId: null }; // užpildoma iš serverio (Sync.pull)
+let state = { classes: [], students: [], records: {}, limitOverrides: [], currentClassId: null }; // užpildoma iš serverio (Sync.pull)
 let view = 'dashboard';
 let pendingExcuses = 0, excusePollSince = null, excusePollUser = '', excusePollBusy = false, excusePollAt = 0;
 let attDate = today();
@@ -349,12 +349,16 @@ function planImport(items) {
 /* ---------- rendering ---------- */
 const NAV = [['dashboard', 'Apžvalga', ICON.dash], ['attendance', 'Lankomumas', ICON.check], ['activities', 'Veiklos', ICON.cal], ['students', 'Mokiniai', ICON.users], ['allstudents', 'Visi mokiniai', ICON.users], ['classes', 'Komitetai', ICON.book], ['tools', 'Įrankiai', ICON.tools], ['excuses', 'Pasiteisinimai', ICON.check], ['register', 'Registras', ICON.book], ['reports', 'Ataskaitos', ICON.chart], ['data', 'Duomenys', ICON.db], ['logs', 'LOG', ICON.log], ['users', 'Vartotojai', ICON.users], ['roles', 'Rolės', ICON.shield], ['admin', 'ADMIN', ICON.shield]];
 const VIEW_PERM = { dashboard: 'dashboard.view', attendance: 'attendance.view', activities: 'activities.view', students: 'students.view', allstudents: 'students.view', classes: 'classes.manage', reports: 'reports.view', tools: 'tools.view', excuses: 'excuses.view', register: 'register.view', data: 'data.view', logs: 'logs.view', users: 'users.manage', roles: 'roles.manage', admin: 'features.manage' };
+const canViewTab = (key) => key === 'admin'
+  ? Auth.can('features.manage') || Auth.can('attendance.limit.override')
+  : Auth.can(VIEW_PERM[key]);
 const ACT_PERM = {
   'new-class': 'classes.manage', 'rename-class': 'classes.manage', 'delete-class': 'classes.manage',
   'act-new': 'activities.create', 'act-new-here': 'activities.create', 'act-edit': 'activities.edit', 'act-del': 'activities.delete', 'sess-new': 'activities.edit', 'sess-edit': 'activities.edit', 'sess-del': 'activities.edit',
   'act-report': 'activities.report', 'act-export': 'activities.report', 'act-print': 'activities.report', smark: 'activities.mark', 'sall-present': 'activities.mark', sclear: 'activities.mark',
   'fast-check': 'qr.use',
   'feature-qr-toggle': 'features.manage', 'activity-excuse-window-save': 'features.manage',
+  'limit-override-request': 'attendance.limit.override',
   mark: 'attendance.mark', 'all-present': 'attendance.mark', 'clear-day': 'attendance.mark',
   'add-student': 'students.edit', 'edit-student': 'students.edit', 'delete-student': 'students.delete',
   'open-import': 'students.import', 'do-import': 'students.import', template: 'students.import',
@@ -402,7 +406,7 @@ function renderSide() {
     ${has ? `<div class="class-box"><div class="lbl">Komitetas</div>
       <select id="classSelect" aria-label="Komitetas">${state.classes.map((c) => `<option value="${c.id}" ${c.id === state.currentClassId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
       <div class="class-links"><button class="link-btn" data-act="new-class">+ Nauja</button><button class="link-btn" data-act="rename-class">Pervadinti</button><button class="link-btn danger" data-act="delete-class">Ištrinti</button></div></div>` : ''}
-    <nav class="nav">${NAV.filter(([k]) => Auth.can(VIEW_PERM[k])).map(([k, l, ic]) => `<button class="${view === k ? 'active' : ''}" data-act="tab" data-view="${k}">${ic}<span>${l}</span>${k === 'excuses' ? `<small class="nav-count" id="excuseCount" ${pendingExcuses ? '' : 'hidden'}>${pendingExcuses}</small>` : ''}</button>`).join('')}</nav>
+    <nav class="nav">${NAV.filter(([k]) => canViewTab(k)).map(([k, l, ic]) => `<button class="${view === k ? 'active' : ''}" data-act="tab" data-view="${k}">${ic}<span>${l}</span>${k === 'excuses' ? `<small class="nav-count" id="excuseCount" ${pendingExcuses ? '' : 'hidden'}>${pendingExcuses}</small>` : ''}</button>`).join('')}</nav>
     <div class="side-foot">${Auth.userChip()}<button class="btn small" data-act="theme" aria-label="Keisti temą">${dark ? ICON.sun : ICON.moon}<span class="hide-sm">${dark ? 'Šviesi' : 'Tamsi'} tema</span></button></div>`;
   gsearchResults();
 }
@@ -437,8 +441,8 @@ function render() {
   pollExcuses();
   document.body.classList.remove('auth-mode');
   { const sk = Auth.user().skin || 'ink'; if (document.documentElement.dataset.skin !== sk) applySkin(sk); }
-  if (!Auth.can(VIEW_PERM[view])) {
-    const ok = Object.keys(VIEW_PERM).find((k) => Auth.can(VIEW_PERM[k]));
+  if (!canViewTab(view)) {
+    const ok = Object.keys(VIEW_PERM).find(canViewTab);
     if (!ok) {
       renderSide();
       app.innerHTML = '<div class="card empty"><h2>Nėra prieigos</h2><p>Jūsų rolė neturi jokių leidimų. Kreipkitės į administratorių.</p></div>';
@@ -470,6 +474,32 @@ function greeting() {
 
 function renderDashboard() { Dash.render(); } /* kortelės ir jų pritaikymas – dashboard.js */
 
+function dateOverDailyLimit(date) {
+  const days = Acts.pastEditDays();
+  return date < today() && days !== null && date < Acts.dateDaysAgo(days);
+}
+async function setAttendanceDate(date, sessionId = '', renderAfter = true) {
+  const cid = state.currentClassId;
+  const existing = (state.limitOverrides || []).find((x) => x.classId === cid && x.date === date);
+  if (dateOverDailyLimit(date) && Auth.can('attendance.limit.override') && !existing) {
+    const reason = await UI.prompt('Reikia superadministratoriaus patvirtinimo', '', {
+      message: `Norite taisyti ${date} lankomumą? Įveskite priežastį. Kol superadministratorius nepatvirtins, pakeitimų atlikti negalėsite.`,
+      label: 'Keitimo priežastis', placeholder: 'Paaiškinkite, kodėl reikia taisyti', max: 1000,
+      okText: 'Prašyti patvirtinimo', cancelText: 'Ne dabar',
+    });
+    if (reason) {
+      try {
+        await api('/api/admin', { action: 'limit-override-request', classId: cid, date, reason });
+        state.limitOverrides = [...(state.limitOverrides || []), { classId: cid, date, status: 'pending', reason }];
+        toast('Prašymas išsiųstas superadministratoriui');
+      } catch (e) { toast(e.message); }
+    }
+  }
+  attDate = date;
+  attSession = sessionId;
+  if (renderAfter) render();
+}
+
 function renderAttendance() {
   const cid = state.currentClassId;
   /* Žymėjimas vyksta pagal veiklos užsiėmimą; „Visa diena“ – senasis būdas (leidžiamas, jei tą dieną yra veikla arba yra leidimas „attendance.free“). */
@@ -478,7 +508,9 @@ function renderAttendance() {
   if (ssid !== '-' && !sess.some((x) => x.id === ssid)) ssid = sess.length ? sess[0].id : '-';
   const cur = ssid === '-' ? null : sess.find((x) => x.id === ssid);
   const dayOk = Auth.can('attendance.free') || sess.length > 0;
-  const pastDaysLock = attDate < today() && Acts.pastEditDays() !== null && attDate < Acts.dateDaysAgo(Acts.pastEditDays());
+  const limitRequest = (state.limitOverrides || []).find((x) => x.classId === cid && x.date === attDate);
+  const pastDaysLock = attDate < today() && Acts.pastEditDays() !== null && attDate < Acts.dateDaysAgo(Acts.pastEditDays()) &&
+    !(Auth.can('attendance.limit.override') && limitRequest?.status === 'approved');
   /* Dienų limitas galioja visam lankomumui; veikloms papildomai būtinas activities.past leidimas. */
   const pastLock = pastDaysLock || (!!cur && attDate < today() && !Auth.can('activities.past'));
   const canMark = cur ? Auth.can('activities.mark') && !pastLock : Auth.can('attendance.mark') && dayOk && !pastDaysLock;
@@ -498,7 +530,7 @@ function renderAttendance() {
   const tabs = sess.length
     ? `<div class="sess-tabs no-print">${sess.map((x) => `<button class="btn small ${x.id === ssid ? 'primary' : ''}" data-act="pick-session" data-ssid="${x.id}">${esc(x.act.name)}${x.from ? ' · ' + esc(x.from) : ''}</button>`).join('')}<button class="btn small ${ssid === '-' ? 'primary' : ''}" data-act="pick-session" data-ssid="-">Visa diena</button></div>` : '';
   const notice = pastLock
-    ? `<div class="notice no-print"><span>${pastDaysLock ? 'Šio laikotarpio lankomumo keisti nebegalima pagal ADMIN nustatytą dienų limitą.' : 'Ši veikla jau įvyko, todėl lankomumo keisti negalima be leidimo „Keisti jau įvykusias veiklas“.'} Prireikus kreipkitės į administratorių.</span></div>`
+    ? `<div class="notice no-print"><span>${pastDaysLock ? (limitRequest?.status === 'pending' ? 'Prašymas keisti šios dienos lankomumą laukia superadministratoriaus patvirtinimo.' : 'Šio laikotarpio lankomumo keisti nebegalima pagal ADMIN nustatytą dienų limitą.') : 'Ši veikla jau įvyko, todėl lankomumo keisti negalima be leidimo „Keisti jau įvykusias veiklas“.'} Prireikus kreipkitės į administratorių.</span>${pastDaysLock && Auth.can('attendance.limit.override') && !limitRequest ? '<button class="btn small primary" data-act="limit-override-request">Prašyti išimties</button>' : ''}</div>`
     : !cur && !dayOk
     ? `<div class="notice no-print"><span>Šią dieną šiame komitete veiklos nėra, todėl lankomumo žymėti negalima.</span>${Auth.can('activities.create') && Auth.can('activities.view') ? '<button class="btn small primary" data-act="act-new-here">Sukurti veiklą</button>' : '<span class="muted">Kreipkitės į administratorių.</span>'}</div>` : '';
   const canQr = canMark && Auth.can('qr.use') && (cur || attDate === today());
@@ -570,8 +602,15 @@ function playQrSuccessSound() {
 }
 function renderAdminFeatures() {
   app.innerHTML = head('ADMIN', 'Funkcijų valdymas') + '<div class="card"><p class="muted">Kraunama…</p></div>';
-  api('/api/features').then((settings) => {
+  const canManageFeatures = Auth.can('features.manage');
+  const canRequestLimitOverride = Auth.can('attendance.limit.override');
+  Promise.all([
+    canManageFeatures ? api('/api/features') : Promise.resolve(null),
+    canRequestLimitOverride ? api('/api/admin?view=limit-overrides') : Promise.resolve(null),
+  ]).then(([settings, overrides]) => {
     if (view !== 'admin') return;
+    let content = '';
+    if (settings) {
     const enabled = settings.qrFastCheck;
     const durationField = (id, label, hours) => {
       const days = hours % 24 === 0;
@@ -579,7 +618,7 @@ function renderAdminFeatures() {
         <span class="feature-input"><input id="${id}" type="number" min="0" max="${days ? 365 : 8760}" step="1" value="${days ? hours / 24 : hours}" style="width:100px;margin-top:8px">
         <select id="${id}Unit" aria-label="${label} vienetas"><option value="hours" ${days ? '' : 'selected'}>val.</option><option value="days" ${days ? 'selected' : ''}>dienos</option></select></span></label>`;
     };
-    app.innerHTML = head('ADMIN', 'Funkcijų valdymas') +
+    content +=
       `<div class="card"><h2>QR Fast Check</h2><p class="sub">Kai funkcija išjungta, susirinkimo ir mokinio QR kodai neveikia, o lankomumas QR būdu nežymimas.</p>
         <div class="feature-row"><div><b>Būsena</b><p class="sub">${enabled ? 'Funkcija įjungta' : 'Funkcija išjungta'}</p></div>
           <button class="btn ${enabled ? '' : 'primary'}" data-act="feature-qr-toggle" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Išjungti QR' : 'Įjungti QR'}</button></div></div>
@@ -594,6 +633,16 @@ function renderAdminFeatures() {
         <div class="feature-row"><label for="pastActivityEditDays"><b>Leisti taisyti iki dienų atgal</b>
           <input id="pastActivityEditDays" type="number" min="0" max="3650" step="1" value="${settings.pastActivityEditDays == null ? '' : settings.pastActivityEditDays}" placeholder="Neribotai" style="width:130px;margin-top:8px"></label>
           <button class="btn primary" data-act="past-activity-edit-days-save">Išsaugoti</button></div></div>`;
+    }
+    if (overrides) {
+      const isSuper = Auth.user().roleId === 'superadmin';
+      const rows = overrides.requests.map((r) => `<tr><td>${esc(r.date)}</td><td>${esc(r.className)}</td><td>${esc(r.requesterName)}</td><td>${esc(r.reason)}</td><td><span class="chip">${r.status === 'pending' ? 'Laukia' : r.status === 'approved' ? 'Patvirtinta' : 'Atmesta'}</span>${r.decidedByName ? `<small class="muted"> · ${esc(r.decidedByName)}</small>` : ''}</td>
+        <td class="row-actions">${isSuper && r.status === 'pending' && r.requesterId !== Auth.user().id ? `<button class="btn small primary" data-act="limit-override-approve" data-id="${esc(r.id)}">Patvirtinti</button> <button class="btn small danger" data-act="limit-override-reject" data-id="${esc(r.id)}">Atmesti</button>` : ''}</td></tr>`).join('');
+      content += `<div class="card"><h2>Praėjusio lankomumo limito išimtys</h2>
+        <p class="sub">${isSuper ? 'Patvirtinkite arba atmeskite darbuotojų prašymus. Patvirtinimas leis prašytojui taisyti tik nurodyto komiteto ir dienos lankomumą.' : 'Pasirinkus užrakintą dieną galėsite pateikti priežastį. Pakeitimus atliksite tik po superadministratoriaus patvirtinimo.'}</p>
+        ${rows ? `<div class="table-wrap"><table><thead><tr><th>Data</th><th>Komitetas</th><th>Prašytojas</th><th>Priežastis</th><th>Būsena</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="muted">Prašymų nėra.</p>'}</div>`;
+    }
+    app.innerHTML = head('ADMIN', 'Funkcijų valdymas') + content;
   }).catch((e) => {
     if (view === 'admin') app.innerHTML = head('ADMIN', 'Funkcijų valdymas') + `<div class="card"><p class="muted">${esc(e.message)}</p></div>`;
   });
@@ -1248,6 +1297,18 @@ document.addEventListener('click', async (e) => {
         .catch((e) => toast(e.message));
       break;
     }
+    case 'limit-override-request':
+      await setAttendanceDate(attDate, attSession);
+      break;
+    case 'limit-override-approve':
+    case 'limit-override-reject': {
+      try {
+        await api('/api/admin', { action: 'limit-override-decide', id: el.dataset.id, decision: act === 'limit-override-approve' ? 'approve' : 'reject' });
+        toast(act === 'limit-override-approve' ? 'Prašymas patvirtintas' : 'Prašymas atmestas');
+        renderAdminFeatures();
+      } catch (e) { toast(e.message); }
+      break;
+    }
     case 'theme':
       try { localStorage.setItem(THEME_KEY, currentTheme() === 'dark' ? 'light' : 'dark'); } catch (err) { /* ignore */ }
       applyTheme(); render(); break;
@@ -1274,8 +1335,8 @@ document.addEventListener('click', async (e) => {
     }
     case 'all-present': classStudents().forEach((s) => { if (!getRec(cid, attDate, s.id).s) setRec(cid, attDate, s.id, { s: 'P' }); }); render(); break;
     case 'clear-day': if (await UI.confirm('Išvalyti visas šios dienos žymas?')) { delete (state.records[cid] || {})[attDate]; save(); render(); } break;
-    case 'prev-day': attDate = shiftDate(attDate, -1); attSession = ''; render(); break;
-    case 'next-day': attDate = shiftDate(attDate, 1); attSession = ''; render(); break;
+    case 'prev-day': await setAttendanceDate(shiftDate(attDate, -1)); break;
+    case 'next-day': await setAttendanceDate(shiftDate(attDate, 1)); break;
     case 'today': attDate = today(); attSession = ''; render(); break;
     case 'add-student': openStudentDialog(null); break;
     case 'student-card': openCard(el.dataset.sid); break;
@@ -1367,7 +1428,7 @@ document.addEventListener('click', async (e) => {
   }
 });
 
-document.addEventListener('change', (e) => {
+document.addEventListener('change', async (e) => {
   const t = e.target;
   if (t.dataset && t.dataset.sel !== undefined) { if (t.checked) sel.add(t.dataset.sel); else sel.delete(t.dataset.sel); render(); }
   else if (t.dataset && t.dataset.selall !== undefined) { visIds.forEach((id) => { if (t.checked) sel.add(id); else sel.delete(id); }); render(); }
@@ -1377,7 +1438,7 @@ document.addEventListener('change', (e) => {
   else if (t.id === 'allCom') { allCom = t.value; render(); }
   else if (t.id === 'allGrade') { allGrade = t.value; render(); }
   else if (t.id === 'classSelect') { state.currentClassId = t.value; save(); render(); }
-  else if (t.id === 'attDate') { if (t.value) { attDate = t.value; attSession = ''; render(); } }
+  else if (t.id === 'attDate') { if (t.value) await setAttendanceDate(t.value); }
   else if (t.id === 'repFrom') { repFrom = t.value || repFrom; render(); }
   else if (t.id === 'repTo') { repTo = t.value || repTo; render(); }
   else if (t.id === 'importFile') loadImportFile(t.files && t.files[0]);

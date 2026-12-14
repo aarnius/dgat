@@ -2,7 +2,7 @@
    Foninis atnaujinimas pirmiausia lygina duomenų versiją – jei niekas nepasikeitė, viso žurnalo nebesiunčiama. */
 const Sync = (() => {
   const CUR_KEY = 'attendance-current-class';
-  const empty = () => ({ classes: [], students: [], records: {}, currentClassId: null });
+  const empty = () => ({ classes: [], students: [], records: {}, limitOverrides: [], currentClassId: null });
   let tagText = '';
   /* Žyma, kuri bus įrašyta į LOG prie kito išsaugojimo (pvz. „Atkurta iš kopijos“). */
   const tag = (t) => { tagText = t || ''; };
@@ -116,11 +116,16 @@ const Sync = (() => {
     const actP = typeof Acts !== 'undefined' ? Acts.refresh().catch(() => false) : Promise.resolve(false);
     let r;
     try { r = await api(useV && lastV ? '/api/state?v=' + encodeURIComponent(lastV) : '/api/state'); } catch (e) { await actP; throw e; }
-    if (r && r.same) return await actP;
+    if (r && r.same) {
+      const before = JSON.stringify(state.limitOverrides || []);
+      state.limitOverrides = r.limitOverrides || [];
+      const actCh = await actP;
+      return before !== JSON.stringify(state.limitOverrides) || actCh;
+    }
     window.PHOTOS = r.photos || {};
     const recs = nest(r.records);
-    const next = { classes: r.classes, students: r.students.map(normStudent), records: recs, currentClassId: null };
-    const changed = !isEmpty(diff(state, next));
+    const next = { classes: r.classes, students: r.students.map(normStudent), records: recs, limitOverrides: r.limitOverrides || [], currentClassId: null };
+    const changed = !isEmpty(diff(state, next)) || JSON.stringify(state.limitOverrides || []) !== JSON.stringify(next.limitOverrides);
     lastV = r.v || '';
     let cur = null;
     try { cur = localStorage.getItem(CUR_KEY); } catch (e) { /* ignore */ }

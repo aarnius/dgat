@@ -40,6 +40,8 @@ const Acts = (() => {
     if (!Auth.can('activities.past')) return false;
     return D.pastEditDays == null || d >= dateDaysAgo(D.pastEditDays);
   };
+  const canMarkPastDate = (cid, d) => d >= today() || (Auth.can('activities.past') &&
+    (canEditPastDate(d) || (Auth.can('attendance.limit.override') && (state.limitOverrides || []).some((x) => x.classId === cid && x.date === d && x.status === 'approved'))));
   const minEditableDate = () => !Auth.can('activities.past') ? today() : D.pastEditDays == null ? '' : dateDaysAgo(D.pastEditDays);
   const get = (ssid, sid) => (rec.get(ssid) && rec.get(ssid).get(sid)) || { s: '', n: '' };
   const studentsOf = (cid) => state.students.filter((s) => (s.classIds || []).includes(cid)).sort((x, y) => fullName(x).localeCompare(fullName(y), 'lt'));
@@ -153,9 +155,10 @@ const Acts = (() => {
       let marked = 0;
       if (m) ppl.forEach((p) => { const r = m.get(p.id); if (r && r.s) marked++; });
       const tag = s.d === t ? ' <span class="rate good">šiandien</span>' : s.d > t ? ' <span class="rate na">būsimas</span>' : '';
-      const locked = s.d < t && !canEditPastDate(s.d);
+      const locked = s.d < t && !canMarkPastDate(a.classId, s.d);
+      const definitionLocked = s.d < t && !canEditPastDate(s.d);
       return `<tr><td class="nowrap"><b>${esc(s.d)}</b>${tag}</td><td class="nowrap">${esc(hhmm(s) || '–')}</td><td>${esc(s.note || '')}</td><td class="num">${marked}/${ppl.length}</td>
-        <td class="row-actions"><button class="btn small primary" data-act="sess-mark" data-ssid="${s.id}">${locked ? 'Peržiūrėti' : 'Žymėti'}</button>${locked ? '' : ` <button class="btn small" data-act="sess-edit" data-aid="${a.id}" data-ssid="${s.id}">Redaguoti</button> <button class="btn small danger" data-act="sess-del" data-ssid="${s.id}">Ištrinti</button>`}</td></tr>`;
+        <td class="row-actions"><button class="btn small primary" data-act="sess-mark" data-ssid="${s.id}">${locked ? 'Peržiūrėti' : 'Žymėti'}</button>${definitionLocked ? '' : ` <button class="btn small" data-act="sess-edit" data-aid="${a.id}" data-ssid="${s.id}">Redaguoti</button> <button class="btn small danger" data-act="sess-del" data-ssid="${s.id}">Ištrinti</button>`}</td></tr>`;
     }).join('');
     return `<div class="card act-card">
       <div class="act-head"><div><h2>${esc(a.name)}</h2><p class="sub" style="margin:0">${[a.teacherName ? 'Atsakingas: ' + esc(a.teacherName) : '', a.place ? 'Vieta: ' + esc(a.place) : ''].filter(Boolean).join(' · ') || '&nbsp;'}</p></div>
@@ -363,7 +366,8 @@ const Acts = (() => {
       case 'sess-mark': {
         const s = D.sessions.find((x) => x.id === ssid), x = s && actById.get(s.aid);
         if (!x) return true;
-        state.currentClassId = x.classId; attDate = s.d; attSession = s.id; view = 'attendance'; render(); window.scrollTo(0, 0);
+        state.currentClassId = x.classId;
+        setAttendanceDate(s.d, s.id, false).then(() => { view = 'attendance'; render(); window.scrollTo(0, 0); });
         return true;
       }
       case 'act-report': repId = aid; rFrom = ''; rTo = ''; render(); window.scrollTo(0, 0); return true;
