@@ -1,8 +1,24 @@
 import QRCode from 'qrcode';
-import { db, handler, HttpError, getUser, requirePerm, studentIdFor, str, featureEnabled } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, studentIdFor, str, featureEnabled, logEvent } from '../lib/server.js';
 
-export default handler(async (req) => {
+export default handler(async (req, res, body) => {
   const sql = db();
+  if (req.query?.route === 'features') {
+    const me = await getUser(req);
+    if (req.method === 'GET') {
+      requirePerm(me, 'features.manage', 'qr.use');
+      return { qrFastCheck: await featureEnabled(sql, 'qr_fast_check') };
+    }
+    requirePerm(me, 'features.manage');
+    if (body.action !== 'set' || str(body.feature, 40) !== 'qr_fast_check' || typeof body.enabled !== 'boolean') {
+      throw new HttpError(400, 'Netinkamas funkcijos nustatymas.');
+    }
+    await sql`INSERT INTO app_meta (key, val) VALUES ('feature:qr_fast_check', ${String(body.enabled)})
+      ON CONFLICT (key) DO UPDATE SET val = EXCLUDED.val`;
+    await logEvent(sql, me, 'admin', `QR Fast Check funkcija ${body.enabled ? 'įjungta' : 'išjungta'}`);
+    return { qrFastCheck: body.enabled };
+  }
+
   const type = str(req.query?.type, 20);
   const id = str(req.query?.id, 40);
   if (!type || !id) throw new HttpError(400, 'Nenurodytas QR kodas.');
