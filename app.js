@@ -636,10 +636,10 @@ function renderAdminFeatures() {
     }
     if (overrides) {
       const isSuper = Auth.user().roleId === 'superadmin';
-      const rows = overrides.requests.map((r) => `<tr><td>${esc(r.date)}</td><td>${esc(r.className)}</td><td>${esc(r.requesterName)}</td><td>${esc(r.reason)}</td><td><span class="chip">${r.status === 'pending' ? 'Laukia' : r.status === 'approved' ? 'Patvirtinta' : 'Atmesta'}</span>${r.decidedByName ? `<small class="muted"> · ${esc(r.decidedByName)}</small>` : ''}</td>
-        <td class="row-actions">${isSuper && r.status === 'pending' ? `<button class="btn small primary" data-act="limit-override-approve" data-id="${esc(r.id)}">Patvirtinti</button> <button class="btn small danger" data-act="limit-override-reject" data-id="${esc(r.id)}">Atmesti</button>` : ''}</td></tr>`).join('');
+      const rows = overrides.requests.map((r) => `<tr><td>${esc(r.date)}</td><td>${esc(r.className)}</td><td>${esc(r.requesterName)}</td><td>${esc(r.reason)}</td><td><span class="chip">${r.status === 'pending' ? 'Laukia' : r.status === 'approved' ? 'Patvirtinta' : r.status === 'revoked' ? 'Užrakinta' : 'Atmesta'}</span>${r.decidedByName ? `<small class="muted"> · ${esc(r.decidedByName)}</small>` : ''}</td>
+        <td class="row-actions">${isSuper && r.status === 'pending' ? `<button class="btn small primary" data-act="limit-override-approve" data-id="${esc(r.id)}">Patvirtinti</button> <button class="btn small danger" data-act="limit-override-reject" data-id="${esc(r.id)}">Atmesti</button>` : isSuper && r.status === 'approved' ? `<button class="btn small danger" data-act="limit-override-lock" data-id="${esc(r.id)}">Užrakinti</button>` : ''}</td></tr>`).join('');
       content += `<div class="card"><h2>Praėjusio lankomumo limito išimtys</h2>
-        <p class="sub">${isSuper ? 'Patvirtinkite arba atmeskite darbuotojų prašymus. Patvirtinimas leis prašytojui taisyti tik nurodyto komiteto ir dienos lankomumą.' : 'Pasirinkus užrakintą dieną galėsite pateikti priežastį. Pakeitimus atliksite tik po superadministratoriaus patvirtinimo.'}</p>
+        <p class="sub">${isSuper ? 'Patvirtinimas leidžia prašytojui taisyti tik nurodyto komiteto ir dienos lankomumą. Po pataisymų paspauskite „Užrakinti“.' : 'Pasirinkus užrakintą dieną galėsite pateikti priežastį. Pakeitimus atliksite tik po superadministratoriaus patvirtinimo.'}</p>
         ${rows ? `<div class="table-wrap"><table><thead><tr><th>Data</th><th>Komitetas</th><th>Prašytojas</th><th>Priežastis</th><th>Būsena</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="muted">Prašymų nėra.</p>'}</div>`;
     }
     app.innerHTML = head('ADMIN', 'Funkcijų valdymas') + content;
@@ -1301,10 +1301,13 @@ document.addEventListener('click', async (e) => {
       await setAttendanceDate(attDate, attSession);
       break;
     case 'limit-override-approve':
-    case 'limit-override-reject': {
+    case 'limit-override-reject':
+    case 'limit-override-lock': {
+      if (act === 'limit-override-lock' && !await UI.confirm('Užrakinti šios dienos lankomumą? Prašytojas nebegalės jo taisyti pagal šią išimtį.')) break;
       try {
-        await api('/api/admin', { action: 'limit-override-decide', id: el.dataset.id, decision: act === 'limit-override-approve' ? 'approve' : 'reject' });
-        toast(act === 'limit-override-approve' ? 'Prašymas patvirtintas' : 'Prašymas atmestas');
+        const decision = act === 'limit-override-approve' ? 'approve' : act === 'limit-override-reject' ? 'reject' : 'revoke';
+        await api('/api/admin', { action: 'limit-override-decide', id: el.dataset.id, decision });
+        toast(decision === 'approve' ? 'Prašymas patvirtintas' : decision === 'reject' ? 'Prašymas atmestas' : 'Išimtis užrakinta');
         renderAdminFeatures();
       } catch (e) { toast(e.message); }
       break;

@@ -44,7 +44,7 @@ export default handler(async (req, res, body) => {
           o.requester_name AS "requesterName", o.created_at AS "createdAt",
           o.decided_by_name AS "decidedByName", o.decided_at AS "decidedAt"
         FROM attendance_limit_overrides o JOIN classes c ON c.id = o.class_id
-        WHERE (${isSuper} AND o.status = 'pending') OR o.requester_id = ${me.id}
+        WHERE (${isSuper} AND o.status IN ('pending', 'approved')) OR o.requester_id = ${me.id}
         ORDER BY CASE WHEN o.status = 'pending' THEN 0 ELSE 1 END, o.created_at DESC
         LIMIT 100`;
       return { requests };
@@ -90,18 +90,19 @@ export default handler(async (req, res, body) => {
     case 'limit-override-decide': {
       if (!isSuper) throw new HttpError(403, 'Prašymus gali spręsti tik superadministratorius.');
       const id = str(body.id, 40), decision = str(body.decision, 10);
-      if (!ID_RE.test(id) || !['approve', 'reject'].includes(decision)) throw new HttpError(400, 'Netinkamas sprendimas.');
+      if (!ID_RE.test(id) || !['approve', 'reject', 'revoke'].includes(decision)) throw new HttpError(400, 'Netinkamas sprendimas.');
       const [request] = await sql`SELECT o.id, o.requester_id, o.requester_name, o.day::text AS date,
-          o.reason, c.name AS "className"
+          o.reason, o.status, c.name AS "className"
         FROM attendance_limit_overrides o JOIN classes c ON c.id = o.class_id
-        WHERE o.id = ${id} AND o.status = 'pending'`;
-      if (!request) throw new HttpError(409, 'Prašymas jau išspręstas arba neberastas.');
-      const status = decision === 'approve' ? 'approved' : 'rejected';
+        WHERE o.id = ${id} AND o.status = ${decision === 'revoke' ? 'approved' : 'pending'}`;
+      if (!request) throw new HttpError(409, 'Prašymas jau išspręstas, užrakintas arba neberastas.');
+      const status = decision === 'approve' ? 'approved' : decision === 'reject' ? 'rejected' : 'revoked';
       const [updated] = await sql`UPDATE attendance_limit_overrides
         SET status = ${status}, decided_by = ${me.id}, decided_by_name = ${me.name}, decided_at = now()
-        WHERE id = ${id} AND status = 'pending' RETURNING id`;
-      if (!updated) throw new HttpError(409, 'Prašymą tuo metu jau išsprendė kitas superadministratorius.');
-      await logEvent(sql, me, 'admin', `${status === 'approved' ? 'Patvirtinta' : 'Atmesta'} praėjusio lankomumo limito išimtis · ${request.className} · ${request.date}`,
+        WHERE id = ${id} AND status = ${request.status} RETURNING id`;
+      if (!updated) throw new HttpError(409, 'Prašymo būseną tuo metu jau pakeitė kitas superadministratorius.');
+      const summary = status === 'approved' ? 'Patvirtinta' : status === 'rejected' ? 'Atmesta' : 'Atšaukta ir užrakinta';
+      await logEvent(sql, me, 'admin', `${summary} praėjusio lankomumo limito išimtis · ${request.className} · ${request.date}`,
         [`Prašytojas: ${request.requester_name}`, request.reason]);
       return { ok: true, status };
     }
