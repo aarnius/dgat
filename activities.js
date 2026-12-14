@@ -1,7 +1,7 @@
 /* Veiklos: veikla priklauso komitetui, turi užsiėmimus (datas, laiką, aprašymą), dalyvius ir savo lankomumo žymas.
    Duomenys keliauja per /api/activities (ne per Sync skirtumus). Naudoja app.js / auth.js funkcijas (api, esc, head, ICON, render, state...). */
 const Acts = (() => {
-  const empty = () => ({ activities: [], sessions: [], records: [], people: [] });
+  const empty = () => ({ activities: [], sessions: [], records: [], people: [], pastEditDays: null });
   let D = empty(), rec = new Map(), actById = new Map(), sessByAct = new Map(), sig = '';
   let pending = 0, chain = Promise.resolve();
   let repId = null, rFrom = '', rTo = '';
@@ -34,6 +34,13 @@ const Acts = (() => {
 
   const sessionsOf = (aid) => sessByAct.get(aid) || [];
   const hhmm = (s) => (s && s.from ? s.from + (s.to ? '–' + s.to : '') : '');
+  const dateDaysAgo = (days) => new Date(Date.parse(today() + 'T00:00:00Z') - days * 86400000).toISOString().slice(0, 10);
+  const canEditPastDate = (d) => {
+    if (d >= today()) return true;
+    if (!Auth.can('activities.past')) return false;
+    return D.pastEditDays == null || d >= dateDaysAgo(D.pastEditDays);
+  };
+  const minEditableDate = () => !Auth.can('activities.past') ? today() : D.pastEditDays == null ? '' : dateDaysAgo(D.pastEditDays);
   const get = (ssid, sid) => (rec.get(ssid) && rec.get(ssid).get(sid)) || { s: '', n: '' };
   const studentsOf = (cid) => state.students.filter((s) => (s.classIds || []).includes(cid)).sort((x, y) => fullName(x).localeCompare(fullName(y), 'lt'));
   function participants(a) {
@@ -139,16 +146,14 @@ const Acts = (() => {
     const sess = sessionsOf(a.id).slice().sort((x, y) => y.d.localeCompare(x.d) || (y.from || '').localeCompare(x.from || ''));
     const ppl = participants(a);
     const shown = more.has(a.id) ? sess : sess.slice(0, 8);
-    /* Praėjusios veiklos keisti / trinti negalima be leidimo „activities.past“. */
-    const canPast = Auth.can('activities.past');
-    const hasPast = !canPast && sess.some((s) => s.d < t);
-    const pastLockAct = !canPast && sess.length > 0 && sess.every((s) => s.d < t);
+    const hasPast = sess.some((s) => s.d < t && !canEditPastDate(s.d));
+    const pastLockAct = hasPast;
     const rows = shown.map((s) => {
       const m = rec.get(s.id);
       let marked = 0;
       if (m) ppl.forEach((p) => { const r = m.get(p.id); if (r && r.s) marked++; });
       const tag = s.d === t ? ' <span class="rate good">šiandien</span>' : s.d > t ? ' <span class="rate na">būsimas</span>' : '';
-      const locked = s.d < t && !Auth.can('activities.past');
+      const locked = s.d < t && !canEditPastDate(s.d);
       return `<tr><td class="nowrap"><b>${esc(s.d)}</b>${tag}</td><td class="nowrap">${esc(hhmm(s) || '–')}</td><td>${esc(s.note || '')}</td><td class="num">${marked}/${ppl.length}</td>
         <td class="row-actions"><button class="btn small primary" data-act="sess-mark" data-ssid="${s.id}">${locked ? 'Peržiūrėti' : 'Žymėti'}</button>${locked ? '' : ` <button class="btn small" data-act="sess-edit" data-aid="${a.id}" data-ssid="${s.id}">Redaguoti</button> <button class="btn small danger" data-act="sess-del" data-ssid="${s.id}">Ištrinti</button>`}</td></tr>`;
     }).join('');
@@ -261,7 +266,7 @@ const Acts = (() => {
         <label class="check"><input type="radio" name="pm" value="some" ${some ? 'checked' : ''}> Tik pasirinkti dalyviai</label>
         <fieldset class="classpick" id="actPartPick" style="${some ? '' : 'display:none'}"><legend>Dalyviai</legend>${UI.filterBox({ scope: '#actPartPick', rows: 'label.check', placeholder: 'Ieškoti mokinio…' })}${partList(cid, edit ? a.studentIds : [])}</fieldset>
         ${edit ? '' : `<fieldset class="classpick" style="max-height:none"><legend>Pirmas užsiėmimas (neprivaloma)</legend>
-          <div class="grid2"><label>Data<input type="date" name="d" value="${esc(dateHint || attDate)}" ${Auth.can('activities.past') ? '' : `min="${today()}"`}></label><label>Kartoti kas savaitę iki<input type="date" name="repeatUntil"></label></div>
+          <div class="grid2"><label>Data<input type="date" name="d" value="${esc(dateHint || attDate)}" ${minEditableDate() ? `min="${minEditableDate()}"` : ''}></label><label>Kartoti kas savaitę iki<input type="date" name="repeatUntil" ${minEditableDate() ? `min="${minEditableDate()}"` : ''}></label></div>
           <div class="grid2"><label>Nuo<input type="time" name="from"></label><label>Iki<input type="time" name="to"></label></div>
           <label>Užsiėmimo aprašymas<input name="note" maxlength="500" placeholder="pvz. Repetuojame koncertui"></label>
         </fieldset>`}
@@ -277,7 +282,7 @@ const Acts = (() => {
     dlg.innerHTML = `<div class="dlg"><div class="dlg-head"><h3>${edit ? 'Redaguoti užsiėmimą' : 'Naujas užsiėmimas'}</h3><button type="button" class="icon-btn" data-act="act-close" aria-label="Uždaryti">&times;</button></div>
       <p class="muted" style="margin-top:0">${esc(a.name)}</p>
       <form data-aform="session"><input type="hidden" name="activityId" value="${a.id}"><input type="hidden" name="id" value="${edit ? s.id : ''}">
-        <label>Data<input type="date" name="d" required value="${esc(edit ? s.d : today())}" ${Auth.can('activities.past') ? '' : `min="${today()}"`}></label>
+        <label>Data<input type="date" name="d" required value="${esc(edit ? s.d : today())}" ${minEditableDate() ? `min="${minEditableDate()}"` : ''}></label>
         <div class="grid2"><label>Nuo<input type="time" name="from" value="${esc(edit ? s.from : '')}"></label><label>Iki<input type="time" name="to" value="${esc(edit ? s.to : '')}"></label></div>
         <label>Aprašymas (neprivaloma)<textarea name="note" rows="3" maxlength="500">${esc(edit ? s.note : '')}</textarea></label>
         ${edit ? '' : '<label>Kartoti kas savaitę iki (neprivaloma)<input type="date" name="repeatUntil"></label>'}
@@ -375,5 +380,5 @@ const Acts = (() => {
   }
 
   const activitiesOf = (cid) => D.activities.filter((a) => a.classId === cid);
-  return { render: renderPage, act, refresh, activitiesOf, reset, dump, sessionsOn, participants, get, totals, marks, infoHtml, sessionLabel, reportCard, cardSection, closeReport: () => { repId = null; }, hhmm };
+  return { render: renderPage, act, refresh, activitiesOf, reset, dump, sessionsOn, participants, get, totals, marks, infoHtml, sessionLabel, reportCard, cardSection, closeReport: () => { repId = null; }, hhmm, pastEditDays: () => D.pastEditDays, dateDaysAgo };
 })();

@@ -478,9 +478,10 @@ function renderAttendance() {
   if (ssid !== '-' && !sess.some((x) => x.id === ssid)) ssid = sess.length ? sess[0].id : '-';
   const cur = ssid === '-' ? null : sess.find((x) => x.id === ssid);
   const dayOk = Auth.can('attendance.free') || sess.length > 0;
-  /* Jau įvykusių veiklų užsiėmimus (ankstesnė nei šiandien data) keisti gali tik turintys leidimą activities.past. */
-  const pastLock = !!cur && attDate < today() && !Auth.can('activities.past');
-  const canMark = cur ? Auth.can('activities.mark') && !pastLock : Auth.can('attendance.mark') && dayOk;
+  const pastDaysLock = attDate < today() && Acts.pastEditDays() !== null && attDate < Acts.dateDaysAgo(Acts.pastEditDays());
+  /* Dienų limitas galioja visam lankomumui; veikloms papildomai būtinas activities.past leidimas. */
+  const pastLock = pastDaysLock || (!!cur && attDate < today() && !Auth.can('activities.past'));
+  const canMark = cur ? Auth.can('activities.mark') && !pastLock : Auth.can('attendance.mark') && dayOk && !pastDaysLock;
   const list = cur ? Acts.participants(cur.act) : classStudents();
   const getR = (sid) => (cur ? Acts.get(cur.id, sid) : getRec(cid, attDate, sid));
   const c = { P: 0, A: 0, L: 0, E: 0, none: 0 };
@@ -497,7 +498,7 @@ function renderAttendance() {
   const tabs = sess.length
     ? `<div class="sess-tabs no-print">${sess.map((x) => `<button class="btn small ${x.id === ssid ? 'primary' : ''}" data-act="pick-session" data-ssid="${x.id}">${esc(x.act.name)}${x.from ? ' · ' + esc(x.from) : ''}</button>`).join('')}<button class="btn small ${ssid === '-' ? 'primary' : ''}" data-act="pick-session" data-ssid="-">Visa diena</button></div>` : '';
   const notice = pastLock
-    ? '<div class="notice no-print"><span>Ši veikla jau įvyko, todėl lankomumo keisti negalima. Prireikus kreipkitės į administratorių.</span></div>'
+    ? `<div class="notice no-print"><span>${pastDaysLock ? 'Šio laikotarpio lankomumo keisti nebegalima pagal ADMIN nustatytą dienų limitą.' : 'Ši veikla jau įvyko, todėl lankomumo keisti negalima be leidimo „Keisti jau įvykusias veiklas“.'} Prireikus kreipkitės į administratorių.</span></div>`
     : !cur && !dayOk
     ? `<div class="notice no-print"><span>Šią dieną šiame komitete veiklos nėra, todėl lankomumo žymėti negalima.</span>${Auth.can('activities.create') && Auth.can('activities.view') ? '<button class="btn small primary" data-act="act-new-here">Sukurti veiklą</button>' : '<span class="muted">Kreipkitės į administratorių.</span>'}</div>` : '';
   const canQr = canMark && Auth.can('qr.use') && (cur || attDate === today());
@@ -572,14 +573,27 @@ function renderAdminFeatures() {
   api('/api/features').then((settings) => {
     if (view !== 'admin') return;
     const enabled = settings.qrFastCheck;
+    const durationField = (id, label, hours) => {
+      const days = hours % 24 === 0;
+      return `<label for="${id}" style="flex:1 1 200px"><b>${label}</b>
+        <span class="feature-input"><input id="${id}" type="number" min="0" max="${days ? 365 : 8760}" step="1" value="${days ? hours / 24 : hours}" style="width:100px;margin-top:8px">
+        <select id="${id}Unit" aria-label="${label} vienetas"><option value="hours" ${days ? '' : 'selected'}>val.</option><option value="days" ${days ? 'selected' : ''}>dienos</option></select></span></label>`;
+    };
     app.innerHTML = head('ADMIN', 'Funkcijų valdymas') +
       `<div class="card"><h2>QR Fast Check</h2><p class="sub">Kai funkcija išjungta, susirinkimo ir mokinio QR kodai neveikia, o lankomumas QR būdu nežymimas.</p>
         <div class="feature-row"><div><b>Būsena</b><p class="sub">${enabled ? 'Funkcija įjungta' : 'Funkcija išjungta'}</p></div>
           <button class="btn ${enabled ? '' : 'primary'}" data-act="feature-qr-toggle" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Išjungti QR' : 'Įjungti QR'}</button></div></div>
-      <div class="card"><h2>Veiklų pasiteisinimai</h2><p class="sub">Mokinys gali pateikti veiklos pasiteisinimą ir nepažymėjus lankomumo. Nustatykite, kiek valandų po veiklos pabaigos dar leidžiama pateikti prašymą. Pasiteisinimus ir toliau tvirtina administratorius.</p>
-        <div class="feature-row"><label for="activityExcuseWindowHours"><b>Terminas po veiklos pabaigos (val.)</b>
-          <input id="activityExcuseWindowHours" type="number" min="0" max="168" step="1" value="${settings.activityExcuseWindowHours}" style="width:110px;margin-top:8px"></label>
-          <button class="btn primary" data-act="activity-excuse-window-save">Išsaugoti</button></div></div>`;
+      <div class="card"><h2>Veiklų pasiteisinimai</h2><p class="sub">Nustatykite, kiek laiko iki veiklos pradžios ir po jos pabaigos mokinys gali pateikti prašymą. Terminą galima nurodyti valandomis arba dienomis. Pasiteisinimus ir toliau tvirtina administratorius.</p>
+        <div class="feature-row">${durationField('activityExcuseBeforeHours', 'Iki veiklos pradžios', settings.activityExcuseBeforeHours)}
+          ${durationField('activityExcuseWindowHours', 'Po veiklos pabaigos', settings.activityExcuseWindowHours)}
+          <button class="btn primary" data-act="activity-excuse-window-save">Išsaugoti terminus</button></div></div>
+      <div class="card"><h2>Mokinių pasiteisinimų prašymai</h2><p class="sub">Leidžia mokiniui taisyti priežastį arba atšaukti prašymą, kol administratorius jo dar nepatvirtino ir neatmetė.</p>
+        <div class="feature-row"><div><b>Būsena</b><p class="sub">${settings.studentExcuseChanges ? 'Mokiniai gali taisyti arba atšaukti laukiančius prašymus' : 'Mokiniai prašymų keisti negali'}</p></div>
+          <button class="btn ${settings.studentExcuseChanges ? '' : 'primary'}" data-act="student-excuse-changes-toggle" data-enabled="${settings.studentExcuseChanges ? 'false' : 'true'}">${settings.studentExcuseChanges ? 'Išjungti' : 'Įjungti'}</button></div></div>
+      <div class="card"><h2>Praėjusio lankomumo ir veiklų taisymas</h2><p class="sub">Dienų limitas taikomas lankomumo žymoms ir veikloms. Praėjusioms veikloms vis tiek būtinas rolės leidimas „Keisti jau įvykusias veiklas“. Tuščias laukas reiškia neribotą terminą; 0 – praėjusių datų taisyti negalima.</p>
+        <div class="feature-row"><label for="pastActivityEditDays"><b>Leisti taisyti iki dienų atgal</b>
+          <input id="pastActivityEditDays" type="number" min="0" max="3650" step="1" value="${settings.pastActivityEditDays == null ? '' : settings.pastActivityEditDays}" placeholder="Neribotai" style="width:130px;margin-top:8px"></label>
+          <button class="btn primary" data-act="past-activity-edit-days-save">Išsaugoti</button></div></div>`;
   }).catch((e) => {
     if (view === 'admin') app.innerHTML = head('ADMIN', 'Funkcijų valdymas') + `<div class="card"><p class="muted">${esc(e.message)}</p></div>`;
   });
@@ -1206,11 +1220,31 @@ document.addEventListener('click', async (e) => {
         .catch((e) => toast(e.message));
       break;
     case 'activity-excuse-window-save': {
-      const input = document.getElementById('activityExcuseWindowHours');
-      const hours = input && input.value.trim() ? Number(input.value) : NaN;
-      if (!Number.isInteger(hours) || hours < 0 || hours > 168) { toast('Įveskite sveiką skaičių nuo 0 iki 168 valandų'); break; }
-      api('/api/features', { action: 'set-activity-excuse-window', hours })
-        .then((r) => { toast(`Veiklų pasiteisinimo terminas: ${r.activityExcuseWindowHours} val.`); renderAdminFeatures(); })
+      const toHours = (id) => {
+        const input = document.getElementById(id), unit = document.getElementById(id + 'Unit');
+        const value = input && input.value.trim() ? Number(input.value) : NaN;
+        const max = unit && unit.value === 'days' ? 365 : 8760;
+        return Number.isInteger(value) && value >= 0 && value <= max ? value * (unit.value === 'days' ? 24 : 1) : NaN;
+      };
+      const beforeHours = toHours('activityExcuseBeforeHours'), afterHours = toHours('activityExcuseWindowHours');
+      if (!Number.isInteger(beforeHours) || !Number.isInteger(afterHours)) { toast('Įveskite sveiką skaičių: iki 365 dienų arba 8760 valandų'); break; }
+      api('/api/features', { action: 'set-activity-excuse-windows', beforeHours, afterHours })
+        .then((r) => { toast(`Terminai išsaugoti: ${r.activityExcuseBeforeHours} val. prieš, ${r.activityExcuseWindowHours} val. po`); renderAdminFeatures(); })
+        .catch((e) => toast(e.message));
+      break;
+    }
+    case 'student-excuse-changes-toggle':
+      api('/api/features', { action: 'set-student-excuse-changes', enabled: el.dataset.enabled === 'true' })
+        .then((r) => { toast(r.studentExcuseChanges ? 'Mokiniai gali keisti laukiančius prašymus' : 'Prašymų keitimas išjungtas'); renderAdminFeatures(); })
+        .catch((e) => toast(e.message));
+      break;
+    case 'past-activity-edit-days-save': {
+      const input = document.getElementById('pastActivityEditDays');
+      const raw = input && input.value.trim();
+      const days = raw ? Number(raw) : null;
+      if (days !== null && (!Number.isInteger(days) || days < 0 || days > 3650)) { toast('Įveskite sveiką skaičių nuo 0 iki 3650 arba palikite tuščią'); break; }
+      api('/api/features', { action: 'set-past-activity-edit-days', days })
+        .then((r) => { toast(`Praėjusių veiklų taisymo terminas: ${r.pastActivityEditDays == null ? 'neribotai' : r.pastActivityEditDays + ' d.'}`); renderAdminFeatures(); })
         .catch((e) => toast(e.message));
       break;
     }

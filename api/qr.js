@@ -1,5 +1,5 @@
 import QRCode from 'qrcode';
-import { db, handler, HttpError, getUser, requirePerm, studentIdFor, str, featureEnabled, activityExcuseWindowHours, logEvent, makeToken } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, studentIdFor, str, featureEnabled, activityExcuseWindowHours, activityExcuseBeforeHours, pendingExcuseChangesEnabled, pastActivityEditDays, logEvent, makeToken } from '../lib/server.js';
 
 export default handler(async (req, res, body) => {
   const sql = db();
@@ -10,18 +10,56 @@ export default handler(async (req, res, body) => {
       return {
         qrFastCheck: await featureEnabled(sql, 'qr_fast_check'),
         activityExcuseWindowHours: await activityExcuseWindowHours(sql),
+        activityExcuseBeforeHours: await activityExcuseBeforeHours(sql),
+        studentExcuseChanges: await pendingExcuseChangesEnabled(sql),
+        pastActivityEditDays: await pastActivityEditDays(sql),
       };
     }
     requirePerm(me, 'features.manage');
     if (body.action === 'set-activity-excuse-window') {
       const hours = body.hours;
-      if (!Number.isInteger(hours) || hours < 0 || hours > 168) {
-        throw new HttpError(400, 'Terminas turi būti sveikas skaičius nuo 0 iki 168 valandų.');
+      if (!Number.isInteger(hours) || hours < 0 || hours > 8760) {
+        throw new HttpError(400, 'Terminas turi būti sveikas skaičius nuo 0 iki 365 dienų arba 8760 valandų.');
       }
       await sql`INSERT INTO app_meta (key, val) VALUES ('feature:activity_excuse_window_hours', ${String(hours)})
         ON CONFLICT (key) DO UPDATE SET val = EXCLUDED.val`;
-      await logEvent(sql, me, 'admin', `Veiklų pasiteisinimo terminas nustatytas: ${hours} val.`);
+      await logEvent(sql, me, 'admin', `Veiklų pasiteisinimo terminas po veiklos nustatytas: ${hours} val.`);
       return { activityExcuseWindowHours: hours };
+    }
+    if (body.action === 'set-activity-excuse-windows') {
+      const beforeHours = body.beforeHours;
+      const afterHours = body.afterHours;
+      if (!Number.isInteger(beforeHours) || beforeHours < 0 || beforeHours > 8760 ||
+          !Number.isInteger(afterHours) || afterHours < 0 || afterHours > 8760) {
+        throw new HttpError(400, 'Terminas turi būti sveikas skaičius nuo 0 iki 365 dienų arba 8760 valandų.');
+      }
+      await sql.transaction([
+        sql`INSERT INTO app_meta (key, val) VALUES ('feature:activity_excuse_before_hours', ${String(beforeHours)})
+          ON CONFLICT (key) DO UPDATE SET val = EXCLUDED.val`,
+        sql`INSERT INTO app_meta (key, val) VALUES ('feature:activity_excuse_window_hours', ${String(afterHours)})
+          ON CONFLICT (key) DO UPDATE SET val = EXCLUDED.val`,
+      ]);
+      await logEvent(sql, me, 'admin', 'Veiklų pasiteisinimo terminai atnaujinti',
+        [`Iki veiklos: ${beforeHours} val.`, `Po veiklos: ${afterHours} val.`]);
+      return { activityExcuseBeforeHours: beforeHours, activityExcuseWindowHours: afterHours };
+    }
+    if (body.action === 'set-student-excuse-changes') {
+      if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'Nurodykite, ar mokiniai gali keisti laukiančius prašymus.');
+      await sql`INSERT INTO app_meta (key, val) VALUES ('feature:student_excuse_pending_changes', ${String(body.enabled)})
+        ON CONFLICT (key) DO UPDATE SET val = EXCLUDED.val`;
+      await logEvent(sql, me, 'admin', `Mokinių laukiančių pasiteisinimų keitimas ${body.enabled ? 'įjungtas' : 'išjungtas'}`);
+      return { studentExcuseChanges: body.enabled };
+    }
+    if (body.action === 'set-past-activity-edit-days') {
+      const days = body.days;
+      if (days !== null && (!Number.isInteger(days) || days < 0 || days > 3650)) {
+        throw new HttpError(400, 'Dienų skaičius turi būti nuo 0 iki 3650 arba tuščias (neribotai).');
+      }
+      const value = days === null ? 'unlimited' : String(days);
+      await sql`INSERT INTO app_meta (key, val) VALUES ('feature:past_activity_edit_days', ${value})
+        ON CONFLICT (key) DO UPDATE SET val = EXCLUDED.val`;
+      await logEvent(sql, me, 'admin', `Praėjusių veiklų taisymo terminas: ${days === null ? 'neribotai' : `${days} d.`}`);
+      return { pastActivityEditDays: days };
     }
     if (body.action !== 'set' || str(body.feature, 40) !== 'qr_fast_check' || typeof body.enabled !== 'boolean') {
       throw new HttpError(400, 'Netinkamas funkcijos nustatymas.');

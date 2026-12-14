@@ -1,4 +1,4 @@
-import { db, handler, HttpError, getUser, requireUser, requirePerm, canAny, canView, newId, str, logQ, featureEnabled } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requireUser, requirePerm, canAny, canView, newId, str, logQ, featureEnabled, pastActivityEditDays } from '../lib/server.js';
 
 /* Veiklos: komiteto veikla → užsiėmimai (datos) → lankomumo žymos.
    GET – visa matoma būsena; POST {action} – kūrimas, redagavimas, trynimas, žymėjimas.
@@ -14,8 +14,13 @@ const MAX_REPEAT = 60;
 /* Jau įvykusių (ankstesnės nei šiandien datos) užsiėmimų keisti negalima, nebent turimas leidimas activities.past. */
 const todayLt = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Vilnius' });
 const PAST_MSG = 'Jau įvykusių veiklų keisti negalima. Tam reikia leidimo „Keisti jau įvykusias veiklas“.';
-function needPast(me, d) {
-  if (d && d < todayLt() && !canAny(me, ['activities.past'])) throw new HttpError(403, PAST_MSG);
+async function needPast(sql, me, d) {
+  if (!d || d >= todayLt()) return;
+  if (!canAny(me, ['activities.past'])) throw new HttpError(403, PAST_MSG);
+  const maxDays = await pastActivityEditDays(sql);
+  if (maxDays !== null && d < addDays(todayLt(), -maxDays)) {
+    throw new HttpError(403, `Praėjusias veiklas galima keisti ne daugiau kaip ${maxDays} d. atgal.`);
+  }
 }
 const MAX_MARKS = 2000;
 
@@ -61,7 +66,7 @@ async function snapshot(sql, me) {
   ]);
   const m = new Map();
   links.forEach((l) => { if (!m.has(l.aid)) m.set(l.aid, []); m.get(l.aid).push(l.sid); });
-  return { activities: activities.map((a) => ({ ...a, studentIds: m.get(a.id) || [] })), sessions, records, people };
+  return { activities: activities.map((a) => ({ ...a, studentIds: m.get(a.id) || [] })), sessions, records, people, pastEditDays: await pastActivityEditDays(sql) };
 }
 
 async function loadActivity(sql, me, id) {
@@ -100,8 +105,8 @@ export default handler(async (req, res, body) => {
         ex = await loadActivity(sql, me, id);
         classId = ex.class_id; className = ex.class_name;
         /* Visi užsiėmimai jau praėję = veikla baigta: redaguoti galima tik su leidimu. */
-        const [{ n, last }] = await sql`SELECT count(*)::int AS n, max(d) AS last FROM activity_sessions WHERE activity_id = ${id}`;
-        if (n) needPast(me, last);
+        const [{ n, first }] = await sql`SELECT count(*)::int AS n, min(d) AS first FROM activity_sessions WHERE activity_id = ${id}`;
+        if (n) await needPast(sql, me, first);
       } else {
         requirePerm(me, 'activities.create');
         classId = str(body.classId, 40);
@@ -143,7 +148,7 @@ export default handler(async (req, res, body) => {
           const { from, to } = parseTimes(first);
           const note = str(first.note, 500);
           const dates = expandDates(d, str(first.repeatUntil, 10));
-          needPast(me, dates[0]);
+          await needPast(sql, me, dates[0]);
           q.push(sql`INSERT INTO activity_sessions (id, activity_id, d, t_from, t_to, note)
             SELECT * FROM unnest(${dates.map(() => newId('s'))}::text[], ${dates.map(() => nid)}::text[], ${dates}::text[], ${dates.map(() => from)}::text[], ${dates.map(() => to)}::text[], ${dates.map(() => note)}::text[])`);
           details.push(dates.length === 1 ? `Užsiėmimas: ${d}${from ? ' ' + timeOf(from, to) : ''}` : `Užsiėmimų: ${dates.length} (${dates[0]} – ${dates[dates.length - 1]}, kas savaitę)`);
@@ -158,7 +163,7 @@ export default handler(async (req, res, body) => {
       requirePerm(me, 'activities.delete');
       const a = await loadActivity(sql, me, needId(body.id));
       const [{ first }] = await sql`SELECT min(d) AS first FROM activity_sessions WHERE activity_id = ${a.id}`;
-      needPast(me, first);
+      await needPast(sql, me, first);
       const [{ ns, nr }] = await sql`SELECT (SELECT count(*)::int FROM activity_sessions WHERE activity_id = ${a.id}) AS ns,
         (SELECT count(*)::int FROM activity_records r JOIN activity_sessions s ON s.id = r.session_id WHERE s.activity_id = ${a.id}) AS nr`;
       await sql.transaction([
@@ -181,7 +186,7 @@ export default handler(async (req, res, body) => {
         requirePerm(me, 'activities.edit');
         const [s] = await sql`SELECT id, d FROM activity_sessions WHERE id = ${id} AND activity_id = ${a.id}`;
         if (!s) throw new HttpError(404, 'Užsiėmimas nerastas.');
-        needPast(me, s.d); needPast(me, d);
+        await needPast(sql, me, s.d); await needPast(sql, me, d);
         await sql.transaction([
           sql`UPDATE activity_sessions SET d = ${d}, t_from = ${from}, t_to = ${to}, note = ${note} WHERE id = ${id}`,
           logQ(sql, me, 'activities', `Veikla „${a.name}“: pakeistas užsiėmimas ${s.d !== d ? s.d + ' → ' : ''}${label}`, note ? [`Aprašymas: ${note}`] : [], null),
@@ -189,7 +194,7 @@ export default handler(async (req, res, body) => {
       } else {
         requirePerm(me, 'activities.create', 'activities.edit');
         const dates = expandDates(d, str(body.repeatUntil, 10));
-        needPast(me, dates[0]);
+        await needPast(sql, me, dates[0]);
         await sql.transaction([
           sql`INSERT INTO activity_sessions (id, activity_id, d, t_from, t_to, note)
             SELECT * FROM unnest(${dates.map(() => newId('s'))}::text[], ${dates.map(() => a.id)}::text[], ${dates}::text[], ${dates.map(() => from)}::text[], ${dates.map(() => to)}::text[], ${dates.map(() => note)}::text[])`,
@@ -205,7 +210,7 @@ export default handler(async (req, res, body) => {
       const sid = needId(body.id);
       const [s] = await sql`SELECT s.id, s.d, s.t_from, s.t_to, s.activity_id FROM activity_sessions s WHERE s.id = ${sid}`;
       if (!s) return snapshot(sql, me);
-      needPast(me, s.d);
+      await needPast(sql, me, s.d);
       const a = await loadActivity(sql, me, s.activity_id);
       const [{ n }] = await sql`SELECT count(*)::int AS n FROM activity_records WHERE session_id = ${sid}`;
       await sql.transaction([
@@ -223,7 +228,7 @@ export default handler(async (req, res, body) => {
         FROM activity_sessions s JOIN activities a ON a.id = s.activity_id JOIN classes c ON c.id = a.class_id WHERE s.id = ${ssid}`;
       if (!s) throw new HttpError(404, 'Užsiėmimas nerastas.');
       if (!seesClass(me, s.cid)) throw new HttpError(403, 'Neturite prieigos prie šio komiteto.');
-      needPast(me, s.d);
+      await needPast(sql, me, s.d);
       const raw = arr(body.marks);
       if (raw.length > MAX_MARKS) throw new HttpError(400, 'Per daug pakeitimų vienu metu.');
       const marks = [...new Map(raw.map((x) => {
@@ -287,7 +292,7 @@ export default handler(async (req, res, body) => {
         WHERE ses.id = ${ssid}`;
       if (!s) throw new HttpError(404, 'Užsiėmimas nerastas.');
       if (!seesClass(me, s.cid)) throw new HttpError(403, 'Neturite prieigos prie šio komiteto.');
-      needPast(me, s.d);
+      await needPast(sql, me, s.d);
       const [eligible] = await sql`SELECT 1 AS x FROM student_classes sc
         WHERE sc.student_id = ${sid} AND sc.class_id = ${s.cid}
           AND (NOT EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = ${s.aid})
