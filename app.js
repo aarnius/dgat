@@ -353,6 +353,7 @@ const ACT_PERM = {
   'new-class': 'classes.manage', 'rename-class': 'classes.manage', 'delete-class': 'classes.manage',
   'act-new': 'activities.create', 'act-new-here': 'activities.create', 'act-edit': 'activities.edit', 'act-del': 'activities.delete', 'sess-new': 'activities.edit', 'sess-edit': 'activities.edit', 'sess-del': 'activities.edit',
   'act-report': 'activities.report', 'act-export': 'activities.report', 'act-print': 'activities.report', smark: 'activities.mark', 'sall-present': 'activities.mark', sclear: 'activities.mark',
+  'fast-check': 'activities.mark',
   mark: 'attendance.mark', 'all-present': 'attendance.mark', 'clear-day': 'attendance.mark',
   'add-student': 'students.edit', 'edit-student': 'students.edit', 'delete-student': 'students.delete',
   'open-import': 'students.import', 'do-import': 'students.import', template: 'students.import',
@@ -499,7 +500,7 @@ function renderAttendance() {
     : !cur && !dayOk
     ? `<div class="notice no-print"><span>Šią dieną šiame komitete veiklos nėra, todėl lankomumo žymėti negalima.</span>${Auth.can('activities.create') && Auth.can('activities.view') ? '<button class="btn small primary" data-act="act-new-here">Sukurti veiklą</button>' : '<span class="muted">Kreipkitės į administratorių.</span>'}</div>` : '';
   const actions = `<button class="btn" data-act="print-page" data-what="print-day">${ICON.print} Spausdinti</button>` +
-    (canMark ? `<button class="btn" data-act="${cur ? 'sclear' : 'clear-day'}"${ssAttr}>Išvalyti ${cur ? 'užsiėmimą' : 'dieną'}</button><button class="btn primary" data-act="${cur ? 'sall-present' : 'all-present'}"${ssAttr}>${ICON.check} Visi dalyvavo</button>` : '');
+    (canMark ? `${cur ? '<button class="btn" data-act="fast-check"' + ssAttr + '>Fast Check</button>' : ''}<button class="btn" data-act="${cur ? 'sclear' : 'clear-day'}"${ssAttr}>Išvalyti ${cur ? 'užsiėmimą' : 'dieną'}</button><button class="btn primary" data-act="${cur ? 'sall-present' : 'all-present'}"${ssAttr}>${ICON.check} Visi dalyvavo</button>` : '');
   app.innerHTML = head('Lankomumas', prettyDate(attDate), actions) +
     `<div class="card"><div class="print-only print-title"><h2>Lankomumas – ${esc(curClass().name)}${cur ? ' · ' + esc(cur.act.name) : ''}</h2><p>${prettyDate(attDate)}${cur && cur.from ? ' · ' + esc(Acts.hhmm(cur)) : ''}${cur && cur.act.teacherName ? ' · Atsakingas: ' + esc(cur.act.teacherName) : ''}${cur && cur.act.place ? ' · Vieta: ' + esc(cur.act.place) : ''}</p></div>
       <div class="date-bar">
@@ -517,6 +518,75 @@ function renderAttendance() {
         : cur ? '<div class="empty"><p>Šioje veikloje dalyvių nėra.</p></div>'
           : `<div class="empty"><p>Šiame komitete mokinių dar nėra.</p><button class="btn primary" data-act="open-import">${ICON.upload} Importuoti mokinius</button></div>`}
     </div>`;
+}
+
+let fastScanner = null;
+function closeFastCheck() {
+  const dlg = document.getElementById('fastDialog');
+  if (fastScanner) {
+    try { fastScanner.stop().catch(() => {}); } catch (e) {}
+    fastScanner = null;
+  }
+  if (dlg && dlg.open) dlg.close();
+}
+async function openFastCheck(ssid) {
+  const dlg = document.getElementById('fastDialog');
+  if (!dlg) return;
+  dlg.innerHTML = `<form method="dialog" class="dlg fast-dlg"><div class="dlg-head"><h3>Fast Check</h3><button type="button" class="icon-btn" data-act="close-fast" aria-label="Uždaryti">&times;</button></div>
+    <p class="sub">Parodykite šį QR kodą mokiniams arba nuskenuokite mokinio asmeninį QR kodą.</p>
+    <div class="fast-grid">
+      <section><h4 class="card-sec">Susirinkimo QR</h4><div id="sessionQr" class="fast-qr"><p class="muted">Kraunama…</p></div></section>
+      <section><h4 class="card-sec">Skenuoti mokinio QR</h4><div id="fastReader" class="fast-reader"></div><p id="fastScanStatus" class="muted fast-status">Paspauskite „Įjungti kamerą“.</p><button type="button" class="btn small primary" id="fastStart">Įjungti kamerą</button></section>
+    </div></form>`;
+  dlg.showModal();
+  dlg.oncancel = (ev) => { ev.preventDefault(); closeFastCheck(); };
+  dlg.onclick = (ev) => { if (ev.target === dlg) closeFastCheck(); };
+  dlg.querySelector('[data-act="close-fast"]').onclick = closeFastCheck;
+
+  try {
+    const j = await api('/api/qr?type=session&id=' + encodeURIComponent(ssid));
+    document.getElementById('sessionQr').innerHTML = `<img src="${j.dataUrl}" alt="Susirinkimo QR kodas">`;
+  } catch (e) { document.getElementById('sessionQr').innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+
+  const recently = new Set();
+  const markStudent = async (text) => {
+    let studentId = '';
+    try {
+      const u = new URL(text, location.origin);
+      studentId = u.searchParams.get('student') || '';
+    } catch (e) {}
+    if (!studentId) {
+      const m = /^DGAT-STUDENT[:|]([A-Za-z0-9_-]{1,40})$/i.exec(text.trim());
+      if (m) studentId = m[1];
+    }
+    if (!studentId || recently.has(studentId)) return;
+    recently.add(studentId);
+    const status = document.getElementById('fastScanStatus');
+    if (status) status.textContent = 'Žymima…';
+    try {
+      const j = await api('/api/activities', { action: 'fast-student', sessionId: ssid, studentId });
+      if (status) status.textContent = `${j.name} – pažymėtas dalyvavęs.`;
+      toast(`${j.name} – dalyvavo`);
+      render();
+    } catch (e) {
+      if (status) status.textContent = e.message;
+      toast(e.message);
+    }
+    setTimeout(() => recently.delete(studentId), 2500);
+  };
+
+  document.getElementById('fastStart').onclick = async () => {
+    const status = document.getElementById('fastScanStatus');
+    if (!window.Html5Qrcode) { if (status) status.textContent = 'Šiame įrenginyje QR skeneris neprieinamas.'; return; }
+    try {
+      fastScanner = new Html5Qrcode('fastReader');
+      await fastScanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 260 }, markStudent);
+      if (status) status.textContent = 'Kamera įjungta. Nukreipkite į mokinio QR.';
+      document.getElementById('fastStart').hidden = true;
+    } catch (e) {
+      if (status) status.textContent = 'Nepavyko įjungti kameros. Leiskite kameros prieigą.';
+    }
+  };
 }
 
 const canSel = () => Auth.can('students.edit');
@@ -1010,6 +1080,8 @@ document.addEventListener('click', async (e) => {
   switch (act) {
     case 'tab': view = el.dataset.view; sel.clear(); UI.clearFilters(); Logs.reset(); Backups.reset(); Auth.invalidate(); Acts.closeReport(); render(); window.scrollTo(0, 0); Acts.refresh().then((ch) => { if (ch) render(); }); break;
     case 'go-attendance': view = 'attendance'; render(); break;
+    case 'fast-check': openFastCheck(el.dataset.ssid); break;
+    case 'close-fast': closeFastCheck(); break;
     case 'theme':
       try { localStorage.setItem(THEME_KEY, currentTheme() === 'dark' ? 'light' : 'dark'); } catch (err) { /* ignore */ }
       applyTheme(); render(); break;

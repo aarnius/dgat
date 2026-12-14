@@ -99,7 +99,7 @@
       fetch('/api/auth', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
         if (j && (j.user || j.needsSetup)) { location.replace('/zurnalas'); return; }
         return fetch('/api/student', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (s) {
-          if (s && s.student) location.replace('/mano');
+          if (s && s.student) location.replace('/mano' + (location.search || ''));
         });
       }).catch(function () {});
 
@@ -123,7 +123,7 @@
             body: JSON.stringify(Object.assign({ action: action }, data()))
           }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); })
           .then(function (x) {
-            if (x.ok) { location.href = '/mano'; return; }
+            if (x.ok) { location.href = '/mano' + (location.search || ''); return; }
             error.textContent = x.j.error || 'Nepavyko prisijungti.'; button.disabled = false;
           }).catch(function () { error.textContent = 'Nėra ryšio su serveriu.'; button.disabled = false; });
         });

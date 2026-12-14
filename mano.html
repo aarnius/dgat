@@ -52,6 +52,10 @@
     .excuse-form label { display: grid; gap: 5px; font-size: .84rem; font-weight: 600; color: var(--muted); }
     .excuse-form textarea { min-height: 90px; resize: vertical; }
     .excuse-status { font-size: .78rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--surface); white-space: nowrap; }
+    .myqr-card { display: grid; grid-template-columns: 160px 1fr; gap: 16px; align-items: center; }
+    .myqr { width: 160px; min-height: 160px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
+    .myqr img { width: 160px; height: 160px; }
+    @media (max-width: 560px) { .myqr-card { grid-template-columns: 1fr; justify-items: center; text-align: center; } }
     @media (max-width: 560px) { .hero { grid-template-columns: 1fr; justify-items: center; } .tiles { width: 100%; } .ring { width: 140px; height: 140px; } .ring .num { font-size: 1.9rem; } .me table th, .me table td { padding-left: 6px; padding-right: 6px; } .row .d { min-width: 64px; } }
   </style>
 </head>
@@ -70,6 +74,7 @@
       var ST = { P: ['Dalyvavo', 'var(--p)'], A: ['Nedalyvavo', 'var(--a)'], L: ['Vėlavo', 'var(--l)'], E: ['Pateisinta', 'var(--e)'] };
       var onlyIssues = true;
       var data = null;
+      var fastResult = null;
       var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
       var dateLt = function (iso) { var p = iso.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]).toLocaleDateString('lt-LT', { month: 'short', day: 'numeric' }); };
       var dateLong = function (iso) { var p = iso.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]).toLocaleDateString('lt-LT', { weekday: 'long', month: 'long', day: 'numeric' }); };
@@ -91,6 +96,10 @@
         var ini = d.name.split(' ').filter(Boolean).map(function (w) { return w[0]; }).slice(0, 2).join('').toUpperCase();
         var av = d.photo ? '<img class="big-av" src="/api/photo?id=' + encodeURIComponent(d.id) + '&v=' + d.photo + '" alt="" onerror="this.outerHTML=\'<span class=big-av aria-hidden=true>' + esc(ini) + '</span>\'">' : '<span class="big-av" aria-hidden="true">' + esc(ini) + '</span>';
         h += '<div class="who-row">' + av + '<div><h1>Sveiki, ' + esc(d.name.split(' ')[0] || 'mokiny') + '</h1><p class="lead">' + esc(d.name) + (d.grade ? ' · ' + esc(d.grade) + ' kl.' : '') + ' · ' + esc(dateLong(d.today)) + '</p></div></div>';
+
+        h += '<div class="card"><h2>Mano Fast Check QR</h2><div class="myqr-card"><div class="myqr" id="myQr"><p class="muted">Kraunama…</p></div><div><p class="sub" style="margin:0">Parodykite šį kodą mokinių tarybos nariui, kad jis pažymėtų jūsų lankomumą susirinkime.</p></div></div></div>';
+
+        if (fastResult) h += '<div class="alert okbox"><span aria-hidden="true">✅</span><div><b>Lankomumas pažymėtas</b><p>„' + esc(fastResult.activityName) + '“ – pažymėta: dalyvavo.</p></div></div>';
 
         if (d.risk.low || d.risk.streak) {
           var msg = [];
@@ -145,6 +154,10 @@
           '</div>';
         h += '<p class="muted" style="text-align:center;font-size:.78rem">Matote tik savo duomenis. Klaidas pranešykite tarybos administratoriui. <a href="/privatumas" style="color:inherit">Privatumo politika</a></p>';
         root.innerHTML = h;
+        fetch('/api/qr?type=student&id=' + encodeURIComponent(d.id), { credentials: 'same-origin' })
+          .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Nepavyko sukurti QR kodo.'); return j; }); })
+          .then(function (j) { var q = document.getElementById('myQr'); if (q) q.innerHTML = '<img src="' + j.dataUrl + '" alt="Mano Fast Check QR kodas">'; })
+          .catch(function (e) { var q = document.getElementById('myQr'); if (q) q.innerHTML = '<p class="muted">' + esc(e.message) + '</p>'; });
         document.getElementById('logout').onclick = logout;
         var c = document.getElementById('onlyIssues');
         if (c) c.onchange = function () { onlyIssues = c.checked; draw(); };
@@ -175,7 +188,14 @@
         .then(function (x) {
           if (!x.ok) throw new Error(x.j.error || 'Klaida');
           if (!x.j.student) { location.replace('/'); return; }
-          data = x.j.student; draw();
+          data = x.j.student;
+          var sid = new URL(location.href).searchParams.get('check');
+          if (!sid) { draw(); return; }
+          return fetch('/api/student', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'fast-check', sessionId: sid }) })
+            .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Nepavyko pažymėti lankomumo.'); return j; }); })
+            .then(function (j) { fastResult = j; draw(); history.replaceState({}, '', '/mano'); })
+            .catch(function (e) { fastResult = null; draw(); var alert = document.createElement('div'); alert.className = 'alert'; alert.innerHTML = '<span aria-hidden=\"true\">⚠️</span><div><b>Nepavyko pažymėti</b><p>' + esc(e.message) + '</p></div>'; root.prepend(alert); });
         })
         .catch(function (e) {
           root.innerHTML = '<div class="card empty"><h2>Nepavyko įkelti duomenų</h2><p>' + esc(e.message) + '</p><a class="btn primary" href="/">Grįžti</a></div>';

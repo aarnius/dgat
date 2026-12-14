@@ -275,6 +275,37 @@ export default handler(async (req, res, body) => {
       return { ok: true };
     }
 
+    /* Greitas mokinio QR patikrinimas: QR kelia mokinio ID, o sistemos sesija pasirenkama
+       šiame darbuotojo lange. Galioja tik dabartiniam komitetui ir jo dalyviams. */
+    case 'fast-student': {
+      requirePerm(me, 'activities.mark');
+      const ssid = needId(body.sessionId), sid = needId(body.studentId);
+      const [s] = await sql`SELECT ses.id, ses.d, a.id AS aid, a.name AS aname, a.class_id AS cid, c.name AS cname
+        FROM activity_sessions ses JOIN activities a ON a.id = ses.activity_id JOIN classes c ON c.id = a.class_id
+        WHERE ses.id = ${ssid}`;
+      if (!s) throw new HttpError(404, 'Užsiėmimas nerastas.');
+      if (!seesClass(me, s.cid)) throw new HttpError(403, 'Neturite prieigos prie šio komiteto.');
+      needPast(me, s.d);
+      const [eligible] = await sql`SELECT 1 AS x FROM student_classes sc
+        WHERE sc.student_id = ${sid} AND sc.class_id = ${s.cid}
+          AND (NOT EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = ${s.aid})
+               OR EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = ${s.aid} AND x.student_id = ${sid}))`;
+      if (!eligible) throw new HttpError(400, 'Mokinys nepriklauso šiam susirinkimui.');
+      const [student] = await sql`SELECT first_name AS first, last_name AS last FROM students WHERE id = ${sid}`;
+      if (!student) throw new HttpError(404, 'Mokinys nerastas.');
+      const name = nm(student);
+      await sql.transaction([
+        sql`INSERT INTO activity_records (session_id, student_id, s, n, by_name, by_id, marked_at)
+          VALUES (${ssid}, ${sid}, 'P', '', ${String(me.name || '').slice(0, 100)}, ${String(me.id || '')}, now())
+          ON CONFLICT (session_id, student_id) DO UPDATE SET s = 'P', n = activity_records.n,
+            by_name = CASE WHEN activity_records.s IS DISTINCT FROM 'P' THEN EXCLUDED.by_name ELSE activity_records.by_name END,
+            by_id = CASE WHEN activity_records.s IS DISTINCT FROM 'P' THEN EXCLUDED.by_id ELSE activity_records.by_id END,
+            marked_at = CASE WHEN activity_records.s IS DISTINCT FROM 'P' THEN EXCLUDED.marked_at ELSE activity_records.marked_at END`,
+        logQ(sql, me, 'activities', `QR: „${name}“ pažymėtas kaip dalyvavęs`, [`Veikla: ${s.aname}`, `Komitetas: ${s.cname}`, `Data: ${s.d}`], null),
+      ]);
+      return { ok: true, name };
+    }
+
     default:
       throw new HttpError(400, 'Nežinomas veiksmas.');
   }
