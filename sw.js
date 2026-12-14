@@ -1,6 +1,6 @@
 /* Paprastas service worker: leidžia įdiegti programėlę ir greitai atidaryti svetainės apvalkalą.
    Duomenys (/api/*) niekada nekešuojami – jie visada imami iš serverio. */
-const CACHE = 'lankomumas-v30';
+const CACHE = 'lankomumas-v31';
 const SHELL = ['zurnalas', 'mano.html', 'index.html', 'styles.css', 'theme2.css', 'skins.css', 'ui.js', 'docx.js', 'forms.js', 'auth.js', 'sync.js', 'log.js', 'activities.js', 'tools.js', 'register.js', 'dashboard.js', 'vendor/html5-qrcode.min.js', 'app.js', 'favicon.svg', 'manifest.json', 'icon-192.png'];
 
 self.addEventListener('install', (e) => {

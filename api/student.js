@@ -1,6 +1,6 @@
 /* Mokinių paskyros: prisijungiama vartotojo vardu ir slaptažodžiu; išduotas kodas naudojamas vieną kartą paskyrai sukurti arba slaptažodžiui atkurti. */
 import crypto from 'node:crypto';
-import { db, handler, HttpError, getUser, requirePerm, str, logEvent, logQ, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, str, logEvent, logQ, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE, featureEnabled } from '../lib/server.js';
 import { transport, sendMail } from '../lib/mail.js';
 
 const EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
@@ -182,6 +182,7 @@ export default handler(async (req, res, body) => {
     case 'fast-check': {
       const sid = await studentIdFor(sql, req);
       if (!sid) throw new HttpError(401, 'Prisijunkite savo mokinio paskyra.');
+      if (!await featureEnabled(sql, 'qr_fast_check')) throw new HttpError(403, 'QR Fast Check funkcija šiuo metu išjungta.');
       const sessionId = str(body.sessionId, 40);
       if (!ID_RE.test(sessionId)) throw new HttpError(400, 'Netinkamas susirinkimo kodas.');
       const [session] = await sql`SELECT ses.id, ses.d, a.id AS activity_id, a.class_id, c.name AS class_name, a.name AS activity_name

@@ -347,13 +347,14 @@ function planImport(items) {
 }
 
 /* ---------- rendering ---------- */
-const NAV = [['dashboard', 'Apžvalga', ICON.dash], ['attendance', 'Lankomumas', ICON.check], ['activities', 'Veiklos', ICON.cal], ['students', 'Mokiniai', ICON.users], ['allstudents', 'Visi mokiniai', ICON.users], ['classes', 'Komitetai', ICON.book], ['tools', 'Įrankiai', ICON.tools], ['excuses', 'Pasiteisinimai', ICON.check], ['register', 'Registras', ICON.book], ['reports', 'Ataskaitos', ICON.chart], ['data', 'Duomenys', ICON.db], ['logs', 'LOG', ICON.log], ['users', 'Vartotojai', ICON.users], ['roles', 'Rolės', ICON.shield]];
-const VIEW_PERM = { dashboard: 'dashboard.view', attendance: 'attendance.view', activities: 'activities.view', students: 'students.view', allstudents: 'students.view', classes: 'classes.manage', reports: 'reports.view', tools: 'tools.view', excuses: 'excuses.view', register: 'register.view', data: 'data.view', logs: 'logs.view', users: 'users.manage', roles: 'roles.manage' };
+const NAV = [['dashboard', 'Apžvalga', ICON.dash], ['attendance', 'Lankomumas', ICON.check], ['activities', 'Veiklos', ICON.cal], ['students', 'Mokiniai', ICON.users], ['allstudents', 'Visi mokiniai', ICON.users], ['classes', 'Komitetai', ICON.book], ['tools', 'Įrankiai', ICON.tools], ['excuses', 'Pasiteisinimai', ICON.check], ['register', 'Registras', ICON.book], ['reports', 'Ataskaitos', ICON.chart], ['data', 'Duomenys', ICON.db], ['logs', 'LOG', ICON.log], ['users', 'Vartotojai', ICON.users], ['roles', 'Rolės', ICON.shield], ['admin', 'ADMIN', ICON.shield]];
+const VIEW_PERM = { dashboard: 'dashboard.view', attendance: 'attendance.view', activities: 'activities.view', students: 'students.view', allstudents: 'students.view', classes: 'classes.manage', reports: 'reports.view', tools: 'tools.view', excuses: 'excuses.view', register: 'register.view', data: 'data.view', logs: 'logs.view', users: 'users.manage', roles: 'roles.manage', admin: 'features.manage' };
 const ACT_PERM = {
   'new-class': 'classes.manage', 'rename-class': 'classes.manage', 'delete-class': 'classes.manage',
   'act-new': 'activities.create', 'act-new-here': 'activities.create', 'act-edit': 'activities.edit', 'act-del': 'activities.delete', 'sess-new': 'activities.edit', 'sess-edit': 'activities.edit', 'sess-del': 'activities.edit',
   'act-report': 'activities.report', 'act-export': 'activities.report', 'act-print': 'activities.report', smark: 'activities.mark', 'sall-present': 'activities.mark', sclear: 'activities.mark',
-  'fast-check': 'activities.mark',
+  'fast-check': 'qr.use',
+  'feature-qr-toggle': 'features.manage',
   mark: 'attendance.mark', 'all-present': 'attendance.mark', 'clear-day': 'attendance.mark',
   'add-student': 'students.edit', 'edit-student': 'students.edit', 'delete-student': 'students.delete',
   'open-import': 'students.import', 'do-import': 'students.import', template: 'students.import',
@@ -452,13 +453,13 @@ function render() {
 function renderInner() {
   const y = window.scrollY;
   renderSide();
-  if (!state.classes.length && !['data', 'logs', 'users', 'roles', 'classes', 'excuses'].includes(view)) {
+  if (!state.classes.length && !['data', 'logs', 'users', 'roles', 'classes', 'excuses', 'admin'].includes(view)) {
     app.innerHTML = `<div class="card empty"><div class="big">${svg('<path d="M20 6 9 17l-5-5"/>', 30)}</div><h2>Sveiki atvykę į Lankomumo žurnalą</h2>
       <p>${Auth.can('classes.manage') ? 'Sukurkite pirmą komitetą, tada pridėkite mokinius po vieną arba importuokite visą sąrašą per kelias sekundes.' : 'Jums dar nepriskirtas nė vienas komitetas. Kreipkitės į administratorių.'}</p>
       <button class="btn primary" data-act="new-class">${ICON.plus} Sukurti komitetą</button></div>`;
     return;
   }
-  ({ dashboard: renderDashboard, students: renderStudents, allstudents: renderAllStudents, attendance: renderAttendance, activities: Acts.render, tools: Tools.render, excuses: Tools.renderExcuses, register: Reg.render, reports: renderReports, data: renderData, logs: Logs.render, classes: renderClasses, users: Auth.renderUsers, roles: Auth.renderRoles })[view]();
+  ({ dashboard: renderDashboard, students: renderStudents, allstudents: renderAllStudents, attendance: renderAttendance, activities: Acts.render, tools: Tools.render, excuses: Tools.renderExcuses, register: Reg.render, reports: renderReports, data: renderData, logs: Logs.render, classes: renderClasses, users: Auth.renderUsers, roles: Auth.renderRoles, admin: renderAdminFeatures })[view]();
   window.scrollTo(0, y);
 }
 
@@ -500,7 +501,7 @@ function renderAttendance() {
     : !cur && !dayOk
     ? `<div class="notice no-print"><span>Šią dieną šiame komitete veiklos nėra, todėl lankomumo žymėti negalima.</span>${Auth.can('activities.create') && Auth.can('activities.view') ? '<button class="btn small primary" data-act="act-new-here">Sukurti veiklą</button>' : '<span class="muted">Kreipkitės į administratorių.</span>'}</div>` : '';
   const actions = `<button class="btn" data-act="print-page" data-what="print-day">${ICON.print} Spausdinti</button>` +
-    (canMark ? `${cur ? '<button class="btn" data-act="fast-check"' + ssAttr + '>Fast Check</button>' : ''}<button class="btn" data-act="${cur ? 'sclear' : 'clear-day'}"${ssAttr}>Išvalyti ${cur ? 'užsiėmimą' : 'dieną'}</button><button class="btn primary" data-act="${cur ? 'sall-present' : 'all-present'}"${ssAttr}>${ICON.check} Visi dalyvavo</button>` : '');
+    (canMark ? `${cur && Auth.can('qr.use') ? '<button class="btn" data-act="fast-check"' + ssAttr + '>Fast Check</button>' : ''}<button class="btn" data-act="${cur ? 'sclear' : 'clear-day'}"${ssAttr}>Išvalyti ${cur ? 'užsiėmimą' : 'dieną'}</button><button class="btn primary" data-act="${cur ? 'sall-present' : 'all-present'}"${ssAttr}>${ICON.check} Visi dalyvavo</button>` : '');
   app.innerHTML = head('Lankomumas', prettyDate(attDate), actions) +
     `<div class="card"><div class="print-only print-title"><h2>Lankomumas – ${esc(curClass().name)}${cur ? ' · ' + esc(cur.act.name) : ''}</h2><p>${prettyDate(attDate)}${cur && cur.from ? ' · ' + esc(Acts.hhmm(cur)) : ''}${cur && cur.act.teacherName ? ' · Atsakingas: ' + esc(cur.act.teacherName) : ''}${cur && cur.act.place ? ' · Vieta: ' + esc(cur.act.place) : ''}</p></div>
       <div class="date-bar">
@@ -529,12 +530,25 @@ function closeFastCheck() {
   }
   if (dlg && dlg.open) dlg.close();
 }
+function renderAdminFeatures() {
+  app.innerHTML = head('ADMIN', 'Funkcijų valdymas') + '<div class="card"><p class="muted">Kraunama…</p></div>';
+  api('/api/features').then((settings) => {
+    if (view !== 'admin') return;
+    const enabled = settings.qrFastCheck;
+    app.innerHTML = head('ADMIN', 'Funkcijų valdymas') +
+      `<div class="card"><h2>QR Fast Check</h2><p class="sub">Kai funkcija išjungta, susirinkimo ir mokinio QR kodai neveikia, o lankomumas QR būdu nežymimas.</p>
+        <div class="feature-row"><div><b>Būsena</b><p class="sub">${enabled ? 'Funkcija įjungta' : 'Funkcija išjungta'}</p></div>
+          <button class="btn ${enabled ? '' : 'primary'}" data-act="feature-qr-toggle" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Išjungti QR' : 'Įjungti QR'}</button></div></div>`;
+  }).catch((e) => {
+    if (view === 'admin') app.innerHTML = head('ADMIN', 'Funkcijų valdymas') + `<div class="card"><p class="muted">${esc(e.message)}</p></div>`;
+  });
+}
 async function openFastCheck(ssid) {
   const dlg = document.getElementById('fastDialog');
   if (!dlg) return;
   dlg.innerHTML = `<form method="dialog" class="dlg fast-dlg"><div class="dlg-head"><h3>Fast Check</h3><button type="button" class="icon-btn" data-act="close-fast" aria-label="Uždaryti">&times;</button></div>
     <p class="sub">Parodykite šį QR kodą mokiniams arba nuskenuokite mokinio asmeninį QR kodą.</p>
-    <div class="fast-grid">
+    <div class="fast-grid" id="fast-grid">
       <section><h4 class="card-sec">Susirinkimo QR</h4><div id="sessionQr" class="fast-qr"><p class="muted">Kraunama…</p></div></section>
       <section><h4 class="card-sec">Skenuoti mokinio QR</h4><div id="fastReader" class="fast-reader"></div><p id="fastScanStatus" class="muted fast-status">Paspauskite „Įjungti kamerą“.</p><button type="button" class="btn small primary" id="fastStart">Įjungti kamerą</button></section>
     </div></form>`;
@@ -544,9 +558,18 @@ async function openFastCheck(ssid) {
   dlg.querySelector('[data-act="close-fast"]').onclick = closeFastCheck;
 
   try {
+    const settings = await api('/api/features');
+    if (!settings.qrFastCheck) {
+      document.getElementById('fast-grid').innerHTML = '<div class="card empty" style="grid-column:1/-1"><h3>QR Fast Check išjungta</h3><p>Šiuo metu QR lankomumo žymėjimas nevyksta. Funkciją gali įjungti ADMIN skiltyje turintis leidimą administratorius.</p></div>';
+      return;
+    }
     const j = await api('/api/qr?type=session&id=' + encodeURIComponent(ssid));
     document.getElementById('sessionQr').innerHTML = `<img src="${j.dataUrl}" alt="Susirinkimo QR kodas">`;
-  } catch (e) { document.getElementById('sessionQr').innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+  } catch (e) {
+    const grid = document.getElementById('fast-grid');
+    if (grid) grid.innerHTML = `<div class="card empty" style="grid-column:1/-1"><h3>QR Fast Check nepasiekiama</h3><p>${esc(e.message)}</p></div>`;
+    return;
+  }
 
   const recently = new Set();
   const markStudent = async (text) => {
@@ -1077,11 +1100,17 @@ document.addEventListener('click', async (e) => {
   const act = el.dataset.act;
   const cid = state.currentClassId;
   if (ACT_PERM[act] && !Auth.can(ACT_PERM[act])) { toast('Neturite teisės atlikti šio veiksmo'); return; }
+  if (act === 'fast-check' && !Auth.can('activities.mark')) { toast('Neturite teisės žymėti lankomumo'); return; }
   switch (act) {
     case 'tab': view = el.dataset.view; sel.clear(); UI.clearFilters(); Logs.reset(); Backups.reset(); Auth.invalidate(); Acts.closeReport(); render(); window.scrollTo(0, 0); Acts.refresh().then((ch) => { if (ch) render(); }); break;
     case 'go-attendance': view = 'attendance'; render(); break;
     case 'fast-check': openFastCheck(el.dataset.ssid); break;
     case 'close-fast': closeFastCheck(); break;
+    case 'feature-qr-toggle':
+      api('/api/features', { action: 'set', feature: 'qr_fast_check', enabled: el.dataset.enabled === 'true' })
+        .then((r) => { toast(r.qrFastCheck ? 'QR Fast Check įjungta' : 'QR Fast Check išjungta'); renderAdminFeatures(); })
+        .catch((e) => toast(e.message));
+      break;
     case 'theme':
       try { localStorage.setItem(THEME_KEY, currentTheme() === 'dark' ? 'light' : 'dark'); } catch (err) { /* ignore */ }
       applyTheme(); render(); break;
