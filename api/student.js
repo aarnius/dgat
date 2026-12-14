@@ -123,6 +123,7 @@ export default handler(async (req, res, body) => {
       if (!account || !account.active || !ok) {
         await failFor(sql, kU, 5);
         await failFor(sql, kI, 20);
+        await logEvent(sql, { name: username }, 'auth', `Nesėkmingas mokinio prisijungimas: ${username}`);
         throw new HttpError(401, 'Neteisingas vartotojo vardas arba slaptažodis. Jei pamiršote slaptažodį, naudokite administratoriaus išduotą atkūrimo kodą.');
       }
       await sql`DELETE FROM login_attempts WHERE key = ANY(${keys}::text[])`;
@@ -175,9 +176,15 @@ export default handler(async (req, res, body) => {
       return { ok: true };
     }
 
-    case 'logout':
+    case 'logout': {
+      const sid = await studentIdFor(sql, req);
+      if (sid) {
+        const [student] = await sql`SELECT first_name AS first, last_name AS last FROM students WHERE id = ${sid}`;
+        if (student) await logEvent(sql, { id: sid, name: [student.first, student.last].filter(Boolean).join(' ') }, 'auth', 'Mokinys atsijungė');
+      }
       res.setHeader('Set-Cookie', clearStudentCookie());
       return { ok: true };
+    }
 
     case 'fast-check': {
       const sid = await studentIdFor(sql, req);
@@ -248,7 +255,9 @@ export default handler(async (req, res, body) => {
         throw new HttpError(400, 'Pasirinkite tinkamą praleidimo datą.');
       }
       if (!reason) throw new HttpError(400, 'Parašykite pasiteisinimo priežastį.');
-      const [absence] = await sql`SELECT 1 AS x FROM records r JOIN student_classes sc ON sc.student_id = r.student_id AND sc.class_id = r.class_id
+      const [absence] = await sql`SELECT s.first_name AS first, s.last_name AS last, c.name AS committee FROM records r
+        JOIN student_classes sc ON sc.student_id = r.student_id AND sc.class_id = r.class_id
+        JOIN students s ON s.id = r.student_id JOIN classes c ON c.id = r.class_id
         WHERE r.student_id = ${sid} AND r.class_id = ${classId} AND r.d = ${d} AND r.s = 'A'`;
       if (!absence) throw new HttpError(400, 'Pasiteisinti galima tik jau pažymėtą praleidimą.');
       let request;
@@ -260,15 +269,13 @@ export default handler(async (req, res, body) => {
         throw e;
       }
       try {
-        const [student] = await sql`SELECT first_name AS first, last_name AS last FROM students WHERE id = ${sid}`;
-        const [committee] = await sql`SELECT name FROM classes WHERE id = ${classId}`;
         const recipients = await sql`SELECT DISTINCT u.email FROM users u JOIN roles r ON r.id = u.role_id
           WHERE u.active AND u.notify_excuses_email AND u.email <> '' AND (u.role_id = 'superadmin' OR r.perms @> '["excuses.view"]'::jsonb)
             AND (u.role_id = 'superadmin' OR r.perms @> '["classes.all"]'::jsonb OR u.class_ids IS NULL OR u.class_ids ? ${classId})`;
         if (recipients.length) {
           const base = (process.env.PUBLIC_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`).replace(/\/+$/, '');
-          const name = [student.first, student.last].filter(Boolean).join(' ');
-          const text = `Pateiktas naujas mokinio pasiteisinimas.\n\nMokinys: ${name}\nKomitetas: ${committee.name}\nData: ${d}\n\nPeržiūrėkite prašymą: ${base}/`;
+          const name = [absence.first, absence.last].filter(Boolean).join(' ');
+          const text = `Pateiktas naujas mokinio pasiteisinimas.\n\nMokinys: ${name}\nKomitetas: ${absence.committee}\nData: ${d}\n\nPeržiūrėkite prašymą: ${base}/`;
           try {
             const tx = transport();
             for (const recipient of recipients) {
@@ -278,6 +285,8 @@ export default handler(async (req, res, body) => {
           } catch (e) { console.error('student excuse notification email', e.message); }
         }
       } catch (e) { console.error('student excuse notification', request.id, e.message); }
+      await logEvent(sql, { id: sid, name: [absence.first, absence.last].filter(Boolean).join(' ') }, 'students',
+        `Pateiktas pasiteisinimas · ${d}`, [`Komitetas: ${absence.committee}`, 'Priežastis saugoma pasiteisinimų skiltyje']);
       return { ok: true, id: request.id };
     }
 
@@ -296,6 +305,7 @@ export default handler(async (req, res, body) => {
         ORDER BY CASE WHEN e.status = 'pending' THEN 0 ELSE 1 END, e.d DESC, e.created_at DESC LIMIT 500`;
       const [prefs] = await sql`SELECT notify_excuses_app AS "inApp", notify_excuses_email AS email
         FROM users WHERE id = ${me.id}`;
+      await logEvent(sql, me, 'students', 'Peržiūrėti mokinių pasiteisinimai', [`Būsena: ${status || 'visos'}`, `Rasta įrašų: ${rows.length}`]);
       return { excuses: rows, notificationPreferences: prefs };
     }
 
@@ -308,6 +318,8 @@ export default handler(async (req, res, body) => {
           notify_excuses_email = ${body.email}
         WHERE id = ${me.id}
         RETURNING notify_excuses_app AS "inApp", notify_excuses_email AS email`;
+      await logEvent(sql, me, 'auth', 'Pakeisti pasiteisinimų pranešimų nustatymai',
+        [`Programėlėje: ${prefs.inApp ? 'įjungti' : 'išjungti'}`, `El. paštu: ${prefs.email ? 'įjungti' : 'išjungti'}`]);
       return { notificationPreferences: prefs };
     }
 
@@ -325,6 +337,7 @@ export default handler(async (req, res, body) => {
         console.error('student excuse test email', me.id, e.message);
         throw new HttpError(502, 'Bandomojo laiško išsiųsti nepavyko. Patikrinkite el. pašto serverio nustatymus.');
       }
+      await logEvent(sql, me, 'email', 'Išsiųstas bandomasis pasiteisinimų pranešimas');
       return { ok: true };
     }
 
@@ -406,6 +419,7 @@ export default handler(async (req, res, body) => {
         LEFT JOIN student_codes c ON c.student_id = s.id
         LEFT JOIN student_accounts a ON a.student_id = s.id
         WHERE ${scope}::text[] IS NULL OR EXISTS (SELECT 1 FROM student_classes sc WHERE sc.student_id = s.id AND sc.class_id = ANY(${scope}::text[]))`;
+      await logEvent(sql, me, 'email', 'Peržiūrėta mokinių paskyrų ir kodų būsena', [`Mokinių: ${rows.length}`]);
       return { codes: Object.fromEntries(rows.map((r) => [r.id, {
         sentAt: r.sentAt, createdAt: r.createdAt, valid: r.valid, code: r.enc ? decCode(r.enc) : '',
         username: r.username || '', hasAccount: r.hasAccount, active: r.active,
@@ -540,9 +554,13 @@ export default handler(async (req, res, body) => {
       const id = str(body.id, 40);
       if (!ID_RE.test(id)) throw new HttpError(400, 'Netinkami duomenys.');
       const scope = me.classIds;
+      const [student] = await sql`SELECT first_name AS first, last_name AS last FROM students s WHERE s.id = ${id}
+        AND (${scope}::text[] IS NULL OR EXISTS (SELECT 1 FROM student_classes sc WHERE sc.student_id = s.id AND sc.class_id = ANY(${scope}::text[])))`;
       const gone = await sql`DELETE FROM student_photos p WHERE p.student_id = ${id} AND (${scope}::text[] IS NULL OR EXISTS
         (SELECT 1 FROM student_classes sc WHERE sc.student_id = p.student_id AND sc.class_id = ANY(${scope}::text[]))) RETURNING p.student_id`;
-      if (gone.length) await logEvent(sql, me, 'students', 'Pašalinta mokinio nuotrauka');
+      if (gone.length) {
+        await logEvent(sql, me, 'students', `Pašalinta mokinio nuotrauka: ${student ? [student.first, student.last].filter(Boolean).join(' ') : id}`);
+      }
       return { ok: true };
     }
 
