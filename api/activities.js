@@ -1,4 +1,4 @@
-import { db, handler, HttpError, getUser, requireUser, requirePerm, canAny, canView, newId, str, logQ } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requireUser, requirePerm, canAny, canView, newId, str, logQ, featureEnabled } from '../lib/server.js';
 
 /* Veiklos: komiteto veikla → užsiėmimai (datos) → lankomumo žymos.
    GET – visa matoma būsena; POST {action} – kūrimas, redagavimas, trynimas, žymėjimas.
@@ -279,6 +279,8 @@ export default handler(async (req, res, body) => {
        šiame darbuotojo lange. Galioja tik dabartiniam komitetui ir jo dalyviams. */
     case 'fast-student': {
       requirePerm(me, 'activities.mark');
+      requirePerm(me, 'qr.use');
+      if (!await featureEnabled(sql, 'qr_fast_check')) throw new HttpError(403, 'QR Fast Check funkcija šiuo metu išjungta.');
       const ssid = needId(body.sessionId), sid = needId(body.studentId);
       const [s] = await sql`SELECT ses.id, ses.d, a.id AS aid, a.name AS aname, a.class_id AS cid, c.name AS cname
         FROM activity_sessions ses JOIN activities a ON a.id = ses.activity_id JOIN classes c ON c.id = a.class_id
