@@ -489,7 +489,7 @@ async function setAttendanceDate(date, sessionId = '', renderAfter = true) {
     });
     if (reason) {
       try {
-        await api('/api/limit-overrides', { action: 'request', classId: cid, date, reason });
+        await api('/api/admin', { action: 'limit-override-request', classId: cid, date, reason });
         state.limitOverrides = [...(state.limitOverrides || []), { classId: cid, date, status: 'pending', reason }];
         toast('Prašymas išsiųstas superadministratoriui');
       } catch (e) { toast(e.message); }
@@ -606,7 +606,7 @@ function renderAdminFeatures() {
   const canRequestLimitOverride = Auth.can('attendance.limit.override');
   Promise.all([
     canManageFeatures ? api('/api/features') : Promise.resolve(null),
-    canRequestLimitOverride ? api('/api/limit-overrides') : Promise.resolve(null),
+    canRequestLimitOverride ? api('/api/admin?view=limit-overrides') : Promise.resolve(null),
   ]).then(([settings, overrides]) => {
     if (view !== 'admin') return;
     let content = '';
@@ -1303,7 +1303,7 @@ document.addEventListener('click', async (e) => {
     case 'limit-override-approve':
     case 'limit-override-reject': {
       try {
-        await api('/api/limit-overrides', { action: 'decide', id: el.dataset.id, decision: act === 'limit-override-approve' ? 'approve' : 'reject' });
+        await api('/api/admin', { action: 'limit-override-decide', id: el.dataset.id, decision: act === 'limit-override-approve' ? 'approve' : 'reject' });
         toast(act === 'limit-override-approve' ? 'Prašymas patvirtintas' : 'Prašymas atmestas');
         renderAdminFeatures();
       } catch (e) { toast(e.message); }
