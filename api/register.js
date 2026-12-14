@@ -59,7 +59,11 @@ export default handler(async (req, res, body) => {
   const sql = db();
   const me = requireUser(await getUser(req));
   requirePerm(me, 'register.view');
-  if (req.method === 'GET') return { entries: await listRows(sql) };
+  if (req.method === 'GET') {
+    const entries = await listRows(sql);
+    await logEvent(sql, me, 'register', 'Peržiūrėtas registras', [`Įrašų: ${entries.length}`]);
+    return { entries };
+  }
   requirePerm(me, 'register.edit');
 
   switch (body.action) {

@@ -308,6 +308,34 @@ export default handler(async (req, res, body) => {
       return { ok: true, name };
     }
 
+    case 'fast-student-day': {
+      requirePerm(me, 'attendance.mark');
+      requirePerm(me, 'qr.use');
+      if (!await featureEnabled(sql, 'qr_fast_check')) throw new HttpError(403, 'QR Fast Check funkcija šiuo metu išjungta.');
+      const cid = needId(body.classId), d = str(body.date, 10), sid = needId(body.studentId);
+      if (!validDate(d)) throw new HttpError(400, 'Netinkama lankomumo data.');
+      const [{ today }] = await sql`SELECT (now() AT TIME ZONE 'Europe/Vilnius')::date::text AS today`;
+      if (d !== today) throw new HttpError(400, 'Dienos QR kodą galima naudoti tik šiandien.');
+      if (!seesClass(me, cid)) throw new HttpError(403, 'Neturite prieigos prie šio komiteto.');
+      const [c] = await sql`SELECT name FROM classes WHERE id = ${cid}`;
+      if (!c) throw new HttpError(404, 'Komitetas nerastas.');
+      const [student] = await sql`SELECT s.first_name AS first, s.last_name AS last FROM students s
+        JOIN student_classes sc ON sc.student_id = s.id
+        WHERE s.id = ${sid} AND sc.class_id = ${cid}`;
+      if (!student) throw new HttpError(400, 'Mokinys nepriklauso šiam komitetui.');
+      const name = nm(student);
+      await sql.transaction([
+        sql`INSERT INTO records (class_id, d, student_id, s, n, by_name, by_id, marked_at)
+          VALUES (${cid}, ${d}, ${sid}, 'P', '', ${String(me.name || '').slice(0, 100)}, ${String(me.id || '')}, now())
+          ON CONFLICT (class_id, d, student_id) DO UPDATE SET s = 'P',
+            by_name = CASE WHEN records.s IS DISTINCT FROM 'P' THEN EXCLUDED.by_name ELSE records.by_name END,
+            by_id = CASE WHEN records.s IS DISTINCT FROM 'P' THEN EXCLUDED.by_id ELSE records.by_id END,
+            marked_at = CASE WHEN records.s IS DISTINCT FROM 'P' THEN EXCLUDED.marked_at ELSE records.marked_at END`,
+        logQ(sql, me, 'attendance', `QR: „${name}“ pažymėtas kaip dalyvavęs`, [`Komitetas: ${c.name}`, `Data: ${d}`], null),
+      ]);
+      return { ok: true, name };
+    }
+
     default:
       throw new HttpError(400, 'Nežinomas veiksmas.');
   }

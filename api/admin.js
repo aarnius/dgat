@@ -27,7 +27,9 @@ export default handler(async (req, res, body) => {
   const me = requireUser(await getUser(req));
   if (req.method === 'GET') {
     requirePerm(me, 'users.manage', 'roles.manage');
-    return snapshot(sql);
+    const data = await snapshot(sql);
+    await logEvent(sql, me, 'admin', 'Peržiūrėtas naudotojų ir rolių administravimas');
+    return data;
   }
   const isSuper = me.roleId === 'superadmin';
 
@@ -65,8 +67,6 @@ export default handler(async (req, res, body) => {
       }
       const info = [`Rolė: ${role.name}`, active ? 'Paskyra aktyvi' : 'Paskyra išjungta'];
       if (pw) info.push('Nustatytas naujas slaptažodis', mustChange ? 'Privalo pakeisti slaptažodį' : 'Slaptažodžio keisti neprivaloma');
-      if (sendInvite) info.push('Išsiųsti prisijungimo duomenys: ' + email);
-      await logEvent(sql, me, 'admin', `Vartotojas „${name}“ (${username}) ${existing ? 'atnaujintas' : 'sukurtas'}`, info);
       if (existing) {
         await sql`UPDATE users SET name=${name}, username=${username}, email=${email}, role_id=${roleId}, active=${active} WHERE id=${id}`;
         if (pw) await sql`UPDATE users SET pw=${await hashPw(pw)}, must_change=${mustChange}, pw_changed_at=NULL WHERE id=${id}`;
@@ -74,11 +74,15 @@ export default handler(async (req, res, body) => {
       } else {
         await sql`INSERT INTO users (id, name, username, email, role_id, active, pw, must_change, class_ids) VALUES (${newId('u')}, ${name}, ${username}, ${email}, ${roleId}, ${active}, ${await hashPw(pw)}, ${mustChange}, ${JSON.stringify(classIds || [])}::jsonb)`;
       }
-      const snap = await snapshot(sql);
+      let invite;
       if (sendInvite) {
-        try { await mailCredentials(req, email, name, username, pw, existing ? 'Jums nustatytas naujas slaptažodis.' : 'Jums sukurta paskyra Dariaus Girėno gimnazijos mokinių tarybos lankomumo sistemoje.'); snap.invite = { sent: email }; }
-        catch (e) { console.error('invite mail', e.message); snap.invite = { error: e.message || 'Nepavyko išsiųsti laiško.' }; }
+        try { await mailCredentials(req, email, name, username, pw, existing ? 'Jums nustatytas naujas slaptažodis.' : 'Jums sukurta paskyra Dariaus Girėno gimnazijos mokinių tarybos lankomumo sistemoje.'); invite = { sent: email }; }
+        catch (e) { console.error('invite mail', e.message); invite = { error: e.message || 'Nepavyko išsiųsti laiško.' }; }
       }
+      if (sendInvite) info.push(invite && invite.sent ? `Išsiųsti prisijungimo duomenys: ${email}` : 'Nepavyko išsiųsti prisijungimo duomenų');
+      await logEvent(sql, me, 'admin', `Vartotojas „${name}“ (${username}) ${existing ? 'atnaujintas' : 'sukurtas'}`, info);
+      const snap = await snapshot(sql);
+      if (invite) snap.invite = invite;
       return snap;
     }
 

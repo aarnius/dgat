@@ -55,13 +55,25 @@
     .myqr-card { display: grid; grid-template-columns: 160px 1fr; gap: 16px; align-items: center; }
     .myqr { width: 160px; min-height: 160px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
     .myqr img { width: 160px; height: 160px; }
+    .student-scan-reader { min-height: 220px; overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: #111; }
+    .student-scan-reader video { width: 100% !important; border-radius: 16px; }
     @media (max-width: 560px) { .myqr-card { grid-template-columns: 1fr; justify-items: center; text-align: center; } }
     @media (max-width: 560px) { .hero { grid-template-columns: 1fr; justify-items: center; } .tiles { width: 100%; } .ring { width: 140px; height: 140px; } .ring .num { font-size: 1.9rem; } .me table th, .me table td { padding-left: 6px; padding-right: 6px; } .row .d { min-width: 64px; } }
   </style>
 </head>
 <body>
   <div class="me" id="root"><p class="muted" style="padding:24px">Kraunama…</p></div>
+  <dialog id="attendanceScanDialog">
+    <form method="dialog" class="dlg">
+      <div class="dlg-head"><h3>Skenuoti lankomumo QR kodą</h3><button type="button" class="icon-btn" id="closeAttendanceScanner" aria-label="Uždaryti">&times;</button></div>
+      <p class="sub">Nukreipkite kamerą į ekrane rodomą susirinkimo arba dienos lankomumo QR kodą.</p>
+      <div id="attendanceScanReader" class="student-scan-reader"></div>
+      <p id="attendanceScanStatus" class="muted" role="status">Paspauskite „Įjungti kamerą“.</p>
+      <div class="dlg-actions"><button type="button" class="btn primary" id="startAttendanceScanner">Įjungti kamerą</button><button type="button" class="btn" id="dismissAttendanceScanner">Uždaryti</button></div>
+    </form>
+  </dialog>
 
+  <script src="/vendor/html5-qrcode.min.js"></script>
   <script>
     (function () {
       try {
@@ -75,6 +87,8 @@
       var onlyIssues = true;
       var data = null;
       var fastResult = null;
+      var attendanceScanner = null;
+      var attendanceScanBusy = false;
       var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
       var dateLt = function (iso) { var p = iso.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]).toLocaleDateString('lt-LT', { month: 'short', day: 'numeric' }); };
       var dateLong = function (iso) { var p = iso.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]).toLocaleDateString('lt-LT', { weekday: 'long', month: 'long', day: 'numeric' }); };
@@ -98,8 +112,9 @@
         h += '<div class="who-row">' + av + '<div><h1>Sveiki, ' + esc(d.name.split(' ')[0] || 'mokiny') + '</h1><p class="lead">' + esc(d.name) + (d.grade ? ' · ' + esc(d.grade) + ' kl.' : '') + ' · ' + esc(dateLong(d.today)) + '</p></div></div>';
 
         h += '<div class="card"><h2>Mano Fast Check QR</h2><div class="myqr-card"><div class="myqr" id="myQr"><p class="muted">Kraunama…</p></div><div><p class="sub" style="margin:0">Parodykite šį kodą mokinių tarybos nariui, kad jis pažymėtų jūsų lankomumą susirinkime.</p></div></div></div>';
+        h += '<div class="card"><h2>Žymėti lankomumą</h2><p class="sub">Nuskenuokite ekrane rodomą susirinkimo arba paprastos dienos lankomumo QR kodą.</p><button type="button" class="btn primary" id="openAttendanceScanner">Skenuoti QR kodą</button></div>';
 
-        if (fastResult) h += '<div class="alert okbox"><span aria-hidden="true">✅</span><div><b>Lankomumas pažymėtas</b><p>„' + esc(fastResult.activityName) + '“ – pažymėta: dalyvavo.</p></div></div>';
+        if (fastResult) h += '<div class="alert okbox"><span aria-hidden="true">✅</span><div><b>Lankomumas pažymėtas</b><p>„' + esc(fastResult.activityName || fastResult.className) + '“' + (fastResult.date ? ' · ' + esc(fastResult.date) : '') + ' – pažymėta: dalyvavo.</p></div></div>';
 
         if (d.risk.low || d.risk.streak) {
           var msg = [];
@@ -159,6 +174,7 @@
           .then(function (j) { var q = document.getElementById('myQr'); if (q) q.innerHTML = '<img src="' + j.dataUrl + '" alt="Mano Fast Check QR kodas">'; })
           .catch(function (e) { var q = document.getElementById('myQr'); if (q) q.innerHTML = '<p class="muted">' + esc(e.message) + '</p>'; });
         document.getElementById('logout').onclick = logout;
+        document.getElementById('openAttendanceScanner').onclick = openAttendanceScanner;
         var c = document.getElementById('onlyIssues');
         if (c) c.onchange = function () { onlyIssues = c.checked; draw(); };
         var ef = document.getElementById('excuseForm');
@@ -184,15 +200,113 @@
           .catch(function () {}).then(function () { location.href = '/'; });
       }
 
+      async function stopAttendanceScanner() {
+        var scanner = attendanceScanner;
+        attendanceScanner = null;
+        if (!scanner) return;
+        try { await scanner.stop(); } catch (e) {}
+        try { scanner.clear(); } catch (e) {}
+      }
+
+      function attendanceCheckFromQr(text) {
+        var url;
+        try { url = new URL(text, location.origin); } catch (e) { return null; }
+        if (url.origin !== location.origin || (url.pathname !== '/mano' && url.pathname !== '/mano.html')) return null;
+        var sessionId = url.searchParams.get('check'), classId = url.searchParams.get('daycheck');
+        var date = url.searchParams.get('date');
+        if (sessionId && /^[A-Za-z0-9_-]{1,40}$/.test(sessionId) && !classId) {
+          return { action: 'fast-check', sessionId: sessionId };
+        }
+        if (classId && /^[A-Za-z0-9_-]{1,40}$/.test(classId) && /^\d{4}-\d{2}-\d{2}$/.test(date || '')) {
+          return { action: 'fast-check-day', classId: classId, date: date };
+        }
+        return null;
+      }
+
+      async function markAttendanceFromQr(text) {
+        if (attendanceScanBusy) return;
+        var check = attendanceCheckFromQr(text);
+        var status = document.getElementById('attendanceScanStatus');
+        if (!check) {
+          if (status) status.textContent = 'Tai nėra tinkamas lankomumo QR kodas.';
+          return;
+        }
+        attendanceScanBusy = true;
+        if (status) status.textContent = 'Žymimas lankomumas…';
+        try {
+          var response = await fetch('/api/student', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(check) });
+          var result = await response.json();
+          if (!response.ok) throw new Error(result.error || 'Nepavyko pažymėti lankomumo.');
+          fastResult = result;
+          await stopAttendanceScanner();
+          document.getElementById('attendanceScanDialog').close();
+          attendanceScanBusy = false;
+          var profileError = '';
+          try {
+            var profileResponse = await fetch('/api/student', { credentials: 'same-origin' });
+            var profile = await profileResponse.json();
+            if (!profileResponse.ok || !profile.student) throw new Error(profile.error || 'Nepavyko atnaujinti lankomumo duomenų.');
+            data = profile.student;
+          } catch (e) {
+            profileError = e.message;
+          }
+          draw();
+          if (profileError) {
+            var alert = document.createElement('div');
+            alert.className = 'alert';
+            alert.innerHTML = '<span aria-hidden="true">⚠️</span><div><b>Lankomumas pažymėtas</b><p>Profilio atnaujinti nepavyko. Atnaujinkite puslapį, kad pamatytumėte pakeitimus.</p></div>';
+            root.prepend(alert);
+          }
+        } catch (e) {
+          attendanceScanBusy = false;
+          if (status) status.textContent = e.message;
+        }
+      }
+
+      function openAttendanceScanner() {
+        var dialog = document.getElementById('attendanceScanDialog');
+        var status = document.getElementById('attendanceScanStatus');
+        var start = document.getElementById('startAttendanceScanner');
+        dialog.showModal();
+        status.textContent = 'Paspauskite „Įjungti kamerą“.';
+        start.hidden = false;
+      }
+
+      document.getElementById('startAttendanceScanner').addEventListener('click', async function () {
+        var status = document.getElementById('attendanceScanStatus');
+        var start = document.getElementById('startAttendanceScanner');
+        if (!window.Html5Qrcode) { status.textContent = 'Šiame įrenginyje QR skeneris neprieinamas.'; return; }
+        await stopAttendanceScanner();
+        try {
+          attendanceScanner = new Html5Qrcode('attendanceScanReader');
+          await attendanceScanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 220 }, markAttendanceFromQr);
+          status.textContent = 'Kamera įjungta. Nukreipkite į ekrane rodomą QR kodą.';
+          start.hidden = true;
+        } catch (e) {
+          await stopAttendanceScanner();
+          status.textContent = 'Nepavyko įjungti kameros. Patikrinkite kameros leidimą ir bandykite dar kartą.';
+        }
+      });
+      document.getElementById('closeAttendanceScanner').addEventListener('click', function () {
+        document.getElementById('attendanceScanDialog').close();
+      });
+      document.getElementById('dismissAttendanceScanner').addEventListener('click', function () {
+        document.getElementById('attendanceScanDialog').close();
+      });
+      document.getElementById('attendanceScanDialog').addEventListener('close', stopAttendanceScanner);
+
       fetch('/api/student', { credentials: 'same-origin' }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
         .then(function (x) {
           if (!x.ok) throw new Error(x.j.error || 'Klaida');
           if (!x.j.student) { location.replace('/'); return; }
           data = x.j.student;
-          var sid = new URL(location.href).searchParams.get('check');
-          if (!sid) { draw(); return; }
+          var params = new URL(location.href).searchParams;
+          var sid = params.get('check'), classId = params.get('daycheck'), date = params.get('date');
+          var checkBody = sid ? { action: 'fast-check', sessionId: sid }
+            : classId ? { action: 'fast-check-day', classId: classId, date: date } : null;
+          if (!checkBody) { draw(); return; }
           return fetch('/api/student', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'fast-check', sessionId: sid }) })
+            body: JSON.stringify(checkBody) })
             .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Nepavyko pažymėti lankomumo.'); return j; }); })
             .then(function (j) { fastResult = j; draw(); history.replaceState({}, '', '/mano'); })
             .catch(function (e) { fastResult = null; draw(); var alert = document.createElement('div'); alert.className = 'alert'; alert.innerHTML = '<span aria-hidden=\"true\">⚠️</span><div><b>Nepavyko pažymėti</b><p>' + esc(e.message) + '</p></div>'; root.prepend(alert); });
