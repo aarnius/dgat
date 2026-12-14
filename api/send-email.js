@@ -9,7 +9,7 @@
    Gavėjų adresai imami iš duomenų bazės pagal mokinio id (kliento siunčiami adresai nenaudojami),
    o vartotojas be prieigos prie mokinio komiteto jam siųsti negali. */
 import nodemailer from 'nodemailer';
-import { db, handler, getUser, requirePerm, HttpError, str, logEvent } from '../lib/server.js';
+import { db, handler, getUser, requirePerm, excuseScope, HttpError, str, logEvent } from '../lib/server.js';
 
 const EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
@@ -48,7 +48,7 @@ export default handler(async (req, res, body) => {
   const me = await getUser(req);
   if (body.action === 'unexcused-list') {
     requirePerm(me, 'students.access');
-    const scope = me.classIds;
+    const scope = excuseScope(me, body.all === true);
     const absences = await sql`SELECT s.id AS "studentId", s.first_name AS first, s.last_name AS last, s.grade,
         s.email, r.class_id AS "classId", c.name AS "className", r.d
       FROM records r JOIN students s ON s.id = r.student_id JOIN classes c ON c.id = r.class_id
@@ -60,7 +60,7 @@ export default handler(async (req, res, body) => {
   }
   if (body.action === 'unexcused-reminder') {
     requirePerm(me, 'students.access');
-    const studentId = str(body.studentId, 40), classId = str(body.classId, 40), d = str(body.d, 10), scope = me.classIds;
+    const studentId = str(body.studentId, 40), classId = str(body.classId, 40), d = str(body.d, 10), scope = excuseScope(me, body.all === true);
     if (!ID_RE.test(studentId) || !ID_RE.test(classId) || !/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new HttpError(400, 'Netinkami duomenys.');
     const [s] = await sql`SELECT s.id, s.first_name AS first, s.last_name AS last, s.email, c.name AS "className"
       FROM records r JOIN students s ON s.id = r.student_id JOIN classes c ON c.id = r.class_id
