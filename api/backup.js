@@ -18,11 +18,13 @@ export default handler(async (req, res, body) => {
       requirePerm(me, 'data.backup', 'data.restore');
       const [row] = await sql`SELECT day, kind, data FROM backups WHERE id = ${id}`;
       if (!row) throw new HttpError(404, 'Kopija nerasta.');
+      await logEvent(sql, me, 'backup', `Peržiūrėti serverio kopijos duomenys #${id}`, [`Tipas: ${row.kind}`, `Data: ${row.day}`]);
       return row.data;
     }
     requirePerm(me, 'data.view', 'data.backup', 'data.restore');
     const rows = await sql`SELECT id, day::text AS day, kind, created_at AS "createdAt", jsonb_array_length(data->'classes') AS classes,
       jsonb_array_length(data->'students') AS students FROM backups ORDER BY created_at DESC LIMIT 60`;
+    await logEvent(sql, me, 'backup', 'Peržiūrėtas serverio atsarginių kopijų sąrašas', [`Kopijų: ${rows.length}`]);
     return { backups: rows };
   }
 

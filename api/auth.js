@@ -59,7 +59,9 @@ export default handler(async (req, res, body) => {
       const me = requireUser(await getUser(req));
       const skin = str(body.skin, 20);
       if (!['ink', 'classic', 'paper', 'soft', 'pro'].includes(skin)) throw new HttpError(400, 'Nežinomas stilius.');
+      const [old] = await sql`SELECT ui_skin FROM users WHERE id = ${me.id}`;
       await sql`UPDATE users SET ui_skin = ${skin} WHERE id = ${me.id}`;
+      if (old && old.ui_skin !== skin) await logEvent(sql, me, 'auth', 'Pakeistas išvaizdos stilius', [`Stilius: ${old.ui_skin || 'numatytasis'} → ${skin}`]);
       return { ok: true, skin };
     }
     case 'account': {
@@ -72,6 +74,11 @@ export default handler(async (req, res, body) => {
       if (!USERNAME_RE.test(username)) throw new HttpError(400, 'Vartotojo vardas: bent 3 simboliai, be tarpų.');
       const [dupe] = await sql`SELECT id FROM users WHERE username = ${username} AND id <> ${me.id}`;
       if (dupe) throw new HttpError(400, 'Toks vartotojo vardas jau naudojamas.');
+      const changed = [];
+      if (me.name !== name) changed.push('vardas');
+      if (me.username !== username) changed.push('vartotojo vardas');
+      if ((me.email || '') !== email) changed.push('el. paštas');
+      if (pw) changed.push('slaptažodis');
       if (pw) {
         assertPassword(pw, { username, name, email: me.email });
         const [u] = await sql`SELECT pw FROM users WHERE id = ${me.id}`;
@@ -81,7 +88,7 @@ export default handler(async (req, res, body) => {
       } else {
         await sql`UPDATE users SET name = ${name}, username = ${username}, email = ${email} WHERE id = ${me.id}`;
       }
-      await logEvent(sql, me, 'auth', 'Pakeisti savo paskyros duomenys', pw ? ['Pakeistas slaptažodis'] : []);
+      if (changed.length) await logEvent(sql, me, 'auth', 'Pakeisti savo paskyros duomenys', [`Pakeisti laukai: ${changed.join(', ')}`]);
       return { user: publicUser(await withPhoto(sql, await getUser(req))) };
     }
 
@@ -131,8 +138,8 @@ export default handler(async (req, res, body) => {
     }
     case 'pk-delete': {
       const me = requireUser(await getUser(req), true);
-      await sql`DELETE FROM passkeys WHERE id = ${str(body.id, 1024)} AND user_id = ${me.id}`;
-      await logEvent(sql, me, 'auth', 'Pašalintas passkey');
+      const [removed] = await sql`DELETE FROM passkeys WHERE id = ${str(body.id, 1024)} AND user_id = ${me.id} RETURNING name`;
+      if (removed) await logEvent(sql, me, 'auth', 'Pašalintas passkey', [removed.name || 'Be pavadinimo']);
       return { passkeys: await sql`SELECT id, name, created_at AS "createdAt", last_used AS "lastUsed" FROM passkeys WHERE user_id = ${me.id} ORDER BY created_at` };
     }
     case 'pk-login-options': {
@@ -161,11 +168,13 @@ export default handler(async (req, res, body) => {
       if (!m || m[1].length > 120000 || Buffer.from(m[1].slice(0, 8), 'base64')[0] !== 0xff) throw new HttpError(400, 'Netinkama nuotrauka.');
       await sql`INSERT INTO user_photos (user_id, data, updated_at) VALUES (${me.id}, ${m[1]}, now())
         ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`;
+      await logEvent(sql, me, 'auth', 'Pakeista profilio nuotrauka');
       return { user: publicUser(await withPhoto(sql, await getUser(req))) };
     }
     case 'photo-delete': {
       const me = requireUser(await getUser(req));
-      await sql`DELETE FROM user_photos WHERE user_id = ${me.id}`;
+      const removed = await sql`DELETE FROM user_photos WHERE user_id = ${me.id} RETURNING user_id`;
+      if (removed.length) await logEvent(sql, me, 'auth', 'Pašalinta profilio nuotrauka');
       return { user: publicUser(await withPhoto(sql, await getUser(req))) };
     }
 
