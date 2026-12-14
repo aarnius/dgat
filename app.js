@@ -417,10 +417,10 @@ async function pollExcuses() {
     return;
   }
   if (excusePollBusy || Date.now() - excusePollAt < 15000) return;
-  if (excusePollUser !== u.id) { excusePollUser = u.id; excusePollSince = null; pendingExcuses = 0; }
+  if (excusePollUser !== u.id) { excusePollUser = u.id; excusePollSince = null; pendingExcuses = 0; Tools.resetExcuseAll(); }
   excusePollBusy = true; excusePollAt = Date.now();
   try {
-    const r = await api('/api/student', { action: 'excuse-notifications', since: excusePollSince });
+    const r = await api('/api/student', { action: 'excuse-notifications', since: excusePollSince, all: Tools.excuseAll() });
     excusePollSince = r.checkedAt;
     pendingExcuses = r.pendingCount;
     const badge = document.getElementById('excuseCount');

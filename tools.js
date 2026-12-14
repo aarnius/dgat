@@ -17,7 +17,7 @@ const Tools = (() => {
   const C = { m: '', mode: 'com' };
   const M = { onlyRisk: false, to: 'student', tplId: '', subject: '', body: '', test: '', busy: false, status: '', bad: false };
   const A = { codes: null, st: 'idle', resend: false, allClasses: false, busy: false, status: '', bad: false };
-  const E = { rows: null, absences: null, st: 'idle', filter: 'pending', busy: false, notifyApp: true, notifyEmail: true, prefsBusy: false };
+  const E = { rows: null, absences: null, st: 'idle', filter: 'pending', busy: false, notifyApp: true, notifyEmail: true, prefsBusy: false, all: false };
   const ACC_CHUNK = 10;
   const F = { reg: true, printNr: true, doc: 'join', date: '', blank: false, edit: false, editDoc: 'join', draft: {}, org: null, busy: false };
   const OBJ = { S, G, D, L, R, X, C, M, A, E, F };
@@ -626,8 +626,8 @@ const Tools = (() => {
   /* ---------- mokinių pasiteisinimų peržiūra ---------- */
   function loadExcuses() {
     E.st = 'loading';
-    const requests = [api('/api/student', { action: 'excuses' })];
-    if (Auth.can('students.access')) requests.push(api('/api/send-email', { action: 'unexcused-list' }));
+    const requests = [api('/api/student', { action: 'excuses', all: E.all })];
+    if (Auth.can('students.access')) requests.push(api('/api/send-email', { action: 'unexcused-list', all: E.all }));
     Promise.all(requests).then(([r, a]) => {
       E.rows = r.excuses || []; E.absences = a ? a.absences || [] : [];
       E.notifyApp = r.notificationPreferences.inApp; E.notifyEmail = r.notificationPreferences.email;
@@ -668,7 +668,11 @@ const Tools = (() => {
         <td>${esc(x.className)}</td><td style="white-space:pre-wrap">${esc(x.reason)}${x.status === 'rejected' && x.decisionReason ? `<small><b>Atmetimo priežastis:</b> ${esc(x.decisionReason)}</small>` : ''}${by}</td>
         <td><span class="rate ${cls}">${label}</span></td><td class="row-actions">${x.status === 'pending' && Auth.can('excuses.decide') ? `<button class="btn small primary" data-act="tool-excuse-review" data-id="${esc(x.id)}" data-decision="approve">Patvirtinti</button> <button class="btn small danger" data-act="tool-excuse-review" data-id="${esc(x.id)}" data-decision="reject">Atmesti</button>` : ''}</td></tr>`;
     }).join('');
+    const allButton = Auth.can('excuses.seeall')
+      ? `<button class="btn small ${E.all ? 'primary' : ''}" data-act="tool-excuse-all">${E.all ? 'Matyti priskirtus komitetus' : 'Matyti visus komitetus'}</button>`
+      : '';
     return head('Pasiteisinimai', 'Peržiūrėkite pateiktas priežastis, patvirtinkite arba atmeskite prašymus.') +
+      (allButton ? `<div class="card no-print"><h2>Komitetų apribojimas</h2>${allButton}</div>` : '') +
       `<div class="card"><h2>Pranešimų nustatymai</h2><p class="sub">Pasirinkite, kaip pranešti apie naujus mokinių pasiteisinimus. Šoninės juostos laukiančių prašymų skaitiklis lieka matomas.</p>
       <label class="toggle"><input id="excuseNotifyApp" type="checkbox" ${E.notifyApp ? 'checked' : ''} ${E.prefsBusy || E.st === 'loading' ? 'disabled' : ''}> Pranešimas programoje, kai esu prisijungęs</label>
       <label class="toggle"><input id="excuseNotifyEmail" type="checkbox" ${E.notifyEmail ? 'checked' : ''} ${E.prefsBusy || E.st === 'loading' ? 'disabled' : ''}> Gauti el. laišką apie naują pasiteisinimą</label>
@@ -693,7 +697,7 @@ const Tools = (() => {
     }
     E.busy = true;
     try {
-      await api('/api/student', { action: 'excuse-decision', id, decision, reason });
+      await api('/api/student', { action: 'excuse-decision', id, decision, reason, all: E.all });
       if (decision === 'approve') await Sync.pull().catch(() => false);
       toast(decision === 'approve' ? 'Pasiteisinimas patvirtintas' : 'Pasiteisinimas atmestas');
       E.rows = null; E.st = 'idle';
@@ -706,7 +710,7 @@ const Tools = (() => {
     if (!ok) return;
     E.busy = true; render();
     try {
-      await api('/api/send-email', { action: 'unexcused-reminder', studentId, classId, d });
+      await api('/api/send-email', { action: 'unexcused-reminder', studentId, classId, d, all: E.all });
       toast('Priminimo laiškas išsiųstas');
     } catch (e) { toast(e.message); }
     E.busy = false; render();
@@ -944,6 +948,9 @@ const Tools = (() => {
       case 'tool-access-csv': accessCsv(); return true;
       case 'tool-access-revoke-all': accessRevokeAll(); return true;
       case 'tool-excuse-review': reviewExcuse(el.dataset.id, el.dataset.decision); return true;
+      case 'tool-excuse-all':
+        if (Auth.can('excuses.seeall')) { E.all = !E.all; E.rows = null; E.absences = null; E.st = 'idle'; loadExcuses(); }
+        return true;
       case 'tool-excuse-test-email': testExcuseEmail(); return true;
       case 'tool-unexcused-reminder': sendUnexcusedReminder(el.dataset.sid, el.dataset.cid, el.dataset.date); return true;
       case 'tool-mtpl-new':
@@ -1012,5 +1019,13 @@ const Tools = (() => {
     if (hard) { G.res = null; D.drawn = []; D.hist = []; D.last = []; S.excl.clear(); S.src = 'all'; S.grade = ''; F.edit = false; F.draft = {}; L.tpl = ''; M.tplId = ''; M.subject = ''; M.body = ''; M.status = ''; M.bad = false; M.onlyRisk = false; M.to = 'student'; }
   }
 
-  return { render: renderPage, renderExcuses: renderExcusePage, act, reset, calendar: calendarCard };
+  return {
+    render: renderPage,
+    renderExcuses: renderExcusePage,
+    act,
+    reset,
+    calendar: calendarCard,
+    excuseAll: () => E.all,
+    resetExcuseAll: () => { E.all = false; E.rows = null; E.absences = null; E.st = 'idle'; },
+  };
 })();

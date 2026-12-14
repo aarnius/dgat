@@ -1,6 +1,6 @@
 /* Mokinių paskyros: prisijungiama vartotojo vardu ir slaptažodžiu; išduotas kodas naudojamas vieną kartą paskyrai sukurti arba slaptažodžiui atkurti. */
 import crypto from 'node:crypto';
-import { db, handler, HttpError, getUser, requirePerm, str, logEvent, logQ, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE, featureEnabled, activityExcuseWindowHours, activityExcuseBeforeHours, pendingExcuseChangesEnabled, readToken } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, excuseScope, str, logEvent, logQ, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE, featureEnabled, activityExcuseWindowHours, activityExcuseBeforeHours, pendingExcuseChangesEnabled, readToken } from '../lib/server.js';
 import { transport, sendMail } from '../lib/mail.js';
 
 const EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
@@ -380,7 +380,7 @@ export default handler(async (req, res, body) => {
 
     case 'excuses': {
       const me = await getUser(req); requirePerm(me, 'excuses.view');
-      const scope = me.classIds, status = str(body.status, 16);
+      const scope = excuseScope(me, body.all === true), status = str(body.status, 16);
       if (status && !['pending', 'approved', 'rejected'].includes(status)) throw new HttpError(400, 'Netinkamas būsenos filtras.');
       const rows = await sql`SELECT e.id, e.session_id AS "sessionId", a.name AS "activityName",
           e.student_id AS "studentId", s.first_name AS first, s.last_name AS last,
@@ -434,7 +434,7 @@ export default handler(async (req, res, body) => {
 
     case 'excuse-notifications': {
       const me = await getUser(req); requirePerm(me, 'excuses.view');
-      const scope = me.classIds;
+      const scope = excuseScope(me, body.all === true);
       const since = body.since == null ? '' : str(body.since, 40);
       if (since && !Number.isFinite(Date.parse(since))) {
         throw new HttpError(400, 'Netinkamas pranešimų laikas.');
@@ -466,7 +466,7 @@ export default handler(async (req, res, body) => {
       const id = str(body.id, 40), decision = str(body.decision, 16), reason = str(body.reason, 500);
       if (!ID_RE.test(id) || !['approve', 'reject'].includes(decision)) throw new HttpError(400, 'Netinkamas pasiteisinimas.');
       if (decision === 'reject' && !reason) throw new HttpError(400, 'Atmetant parašykite atmetimo priežastį.');
-      const scope = me.classIds;
+      const scope = excuseScope(me, body.all === true);
       let result;
       if (decision === 'approve') {
         [result] = await sql`WITH pending AS MATERIALIZED (
