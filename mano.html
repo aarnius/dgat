@@ -214,11 +214,12 @@
         if (url.origin !== location.origin || (url.pathname !== '/mano' && url.pathname !== '/mano.html')) return null;
         var sessionId = url.searchParams.get('check'), classId = url.searchParams.get('daycheck');
         var date = url.searchParams.get('date');
+        var qrToken = url.searchParams.get('token') || '';
         if (sessionId && /^[A-Za-z0-9_-]{1,40}$/.test(sessionId) && !classId) {
-          return { action: 'fast-check', sessionId: sessionId };
+          return { action: 'fast-check', sessionId: sessionId, qrToken: qrToken };
         }
         if (classId && /^[A-Za-z0-9_-]{1,40}$/.test(classId) && /^\d{4}-\d{2}-\d{2}$/.test(date || '')) {
-          return { action: 'fast-check-day', classId: classId, date: date };
+          return { action: 'fast-check-day', classId: classId, date: date, qrToken: qrToken };
         }
         return null;
       }
@@ -301,9 +302,9 @@
           if (!x.j.student) { location.replace('/'); return; }
           data = x.j.student;
           var params = new URL(location.href).searchParams;
-          var sid = params.get('check'), classId = params.get('daycheck'), date = params.get('date');
-          var checkBody = sid ? { action: 'fast-check', sessionId: sid }
-            : classId ? { action: 'fast-check-day', classId: classId, date: date } : null;
+          var sid = params.get('check'), classId = params.get('daycheck'), date = params.get('date'), qrToken = params.get('token');
+          var checkBody = sid ? { action: 'fast-check', sessionId: sid, qrToken: qrToken }
+            : classId ? { action: 'fast-check-day', classId: classId, date: date, qrToken: qrToken } : null;
           if (!checkBody) { draw(); return; }
           return fetch('/api/student', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(checkBody) })

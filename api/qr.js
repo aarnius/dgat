@@ -1,5 +1,5 @@
 import QRCode from 'qrcode';
-import { db, handler, HttpError, getUser, requirePerm, studentIdFor, str, featureEnabled, logEvent } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, studentIdFor, str, featureEnabled, logEvent, makeToken } from '../lib/server.js';
 
 export default handler(async (req, res, body) => {
   const sql = db();
@@ -39,7 +39,8 @@ export default handler(async (req, res, body) => {
         (!Array.isArray(me.classIds) || !me.classIds.includes(s.cid))) {
       throw new HttpError(403, 'Neturite prieigos prie šio komiteto.');
     }
-    text = `${base}/mano?check=${encodeURIComponent(id)}`;
+    const token = makeToken({ p: 'attendance-qr', t: 'session', i: id }, 40000);
+    text = `${base}/mano?check=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}`;
     actor = me;
     summary = 'Sugeneruotas veiklos QR kodas';
     details = [`Veikla: ${s.activity}`, `Komitetas: ${s.committee}`, `Data: ${s.d}`];
@@ -59,7 +60,8 @@ export default handler(async (req, res, body) => {
     if (me.classIds !== null && (!Array.isArray(me.classIds) || !me.classIds.includes(id))) {
       throw new HttpError(403, 'Neturite prieigos prie šio komiteto.');
     }
-    text = `${base}/mano?daycheck=${encodeURIComponent(id)}&date=${encodeURIComponent(date)}`;
+    const token = makeToken({ p: 'attendance-qr', t: 'day', i: id, d: date }, 40000);
+    text = `${base}/mano?daycheck=${encodeURIComponent(id)}&date=${encodeURIComponent(date)}&token=${encodeURIComponent(token)}`;
     actor = me;
     summary = 'Sugeneruotas dienos lankomumo QR kodas';
     details = [`Komitetas: ${c.name}`, `Data: ${date}`];
@@ -79,6 +81,6 @@ export default handler(async (req, res, body) => {
   }
 
   const dataUrl = await QRCode.toDataURL(text, { width: 900, margin: 2, errorCorrectionLevel: 'M' });
-  await logEvent(sql, actor, 'export', summary, details);
+  if (req.query?.refresh !== '1') await logEvent(sql, actor, 'export', summary, details);
   return { dataUrl, text };
 });
