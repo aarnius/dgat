@@ -2,7 +2,7 @@
    Foninis atnaujinimas pirmiausia lygina duomenų versiją – jei niekas nepasikeitė, viso žurnalo nebesiunčiama. */
 const Sync = (() => {
   const CUR_KEY = 'attendance-current-class';
-  const empty = () => ({ classes: [], students: [], records: {}, limitOverrides: [], currentClassId: null });
+  const empty = () => ({ classes: [], students: [], records: {}, limitOverrides: [], attendanceLocks: [], currentClassId: null });
   let tagText = '';
   /* Žyma, kuri bus įrašyta į LOG prie kito išsaugojimo (pvz. „Atkurta iš kopijos“). */
   const tag = (t) => { tagText = t || ''; };
@@ -98,7 +98,7 @@ const Sync = (() => {
       setStatus('saved', 'Išsaugota ✓');
     } catch (e) {
       if (e.status === 401) { busy = false; return; }
-      if (e.status === 400 || e.status === 403) {
+      if (e.status === 400 || e.status === 403 || e.status === 423) {
         dirty = false; toast(e.message); setStatus('error', 'Pakeitimas atmestas');
         try { await pull(); render(); } catch (e2) { /* ignore */ }
       } else {
@@ -117,15 +117,16 @@ const Sync = (() => {
     let r;
     try { r = await api(useV && lastV ? '/api/state?v=' + encodeURIComponent(lastV) : '/api/state'); } catch (e) { await actP; throw e; }
     if (r && r.same) {
-      const before = JSON.stringify(state.limitOverrides || []);
+      const before = JSON.stringify([state.limitOverrides || [], state.attendanceLocks || []]);
       state.limitOverrides = r.limitOverrides || [];
+      state.attendanceLocks = r.attendanceLocks || [];
       const actCh = await actP;
-      return before !== JSON.stringify(state.limitOverrides) || actCh;
+      return before !== JSON.stringify([state.limitOverrides, state.attendanceLocks]) || actCh;
     }
     window.PHOTOS = r.photos || {};
     const recs = nest(r.records);
-    const next = { classes: r.classes, students: r.students.map(normStudent), records: recs, limitOverrides: r.limitOverrides || [], currentClassId: null };
-    const changed = !isEmpty(diff(state, next)) || JSON.stringify(state.limitOverrides || []) !== JSON.stringify(next.limitOverrides);
+    const next = { classes: r.classes, students: r.students.map(normStudent), records: recs, limitOverrides: r.limitOverrides || [], attendanceLocks: r.attendanceLocks || [], currentClassId: null };
+    const changed = !isEmpty(diff(state, next)) || JSON.stringify([state.limitOverrides || [], state.attendanceLocks || []]) !== JSON.stringify([next.limitOverrides, next.attendanceLocks]);
     lastV = r.v || '';
     let cur = null;
     try { cur = localStorage.getItem(CUR_KEY); } catch (e) { /* ignore */ }
@@ -161,7 +162,7 @@ const Sync = (() => {
       try { localStorage.setItem('attendance-legacy-declined', '1'); } catch (e) { /* ignore */ }
       return;
     }
-    state = { classes: old.classes, students: old.students.map(normStudent), records: old.records, currentClassId: old.currentClassId || (old.classes[0] && old.classes[0].id) || null };
+    state = { classes: old.classes, students: old.students.map(normStudent), records: old.records, limitOverrides: [], attendanceLocks: [], currentClassId: old.currentClassId || (old.classes[0] && old.classes[0].id) || null };
     queue(); await flush();
     try { localStorage.setItem(KEY + '-migrated', raw); localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
   }

@@ -49,6 +49,22 @@ export default handler(async (req, res, body) => {
         LIMIT 100`;
       return { requests };
     }
+    if (str(req.query?.view, 40) === 'attendance-locks') {
+      requirePerm(me, 'attendance.day.lock');
+      const locks = await sql`SELECT l.id, l.scope, l.day::text AS date, l.activity_id AS "activityId",
+          a.name AS "activityName", a.class_id AS "classId", c.name AS "className",
+          l.locked_by_name AS "lockedBy", l.locked_at AS "lockedAt",
+          l.unlock_requester_name AS "requesterName", l.unlock_reason AS "unlockReason",
+          l.unlock_requested_at AS "unlockRequestedAt"
+        FROM attendance_day_locks l
+        LEFT JOIN activities a ON a.id = l.activity_id
+        LEFT JOIN classes c ON c.id = a.class_id
+        WHERE l.scope = 'day'
+          OR (l.scope = 'activity' AND (${me.classIds}::text[] IS NULL OR a.class_id = ANY(${me.classIds}::text[])))
+        ORDER BY l.day DESC, l.scope, a.name`;
+      await logEvent(sql, me, 'admin', 'Peržiūrėti lankomumo dienų užraktai');
+      return { locks, isSuper: me.roleId === 'superadmin' };
+    }
     requirePerm(me, 'users.manage', 'roles.manage');
     const data = await snapshot(sql);
     await logEvent(sql, me, 'admin', 'Peržiūrėtas naudotojų ir rolių administravimas');
@@ -57,6 +73,87 @@ export default handler(async (req, res, body) => {
   const isSuper = me.roleId === 'superadmin';
 
   switch (body.action) {
+    case 'attendance-lock': {
+      requirePerm(me, 'attendance.day.lock');
+      const scope = str(body.scope, 16), date = str(body.date, 10);
+      if (!validDate(date) || !['day', 'activity'].includes(scope)) {
+        throw new HttpError(400, 'Pasirinkite tinkamą užrakto tipą ir datą.');
+      }
+      let details, created;
+      if (scope === 'activity') {
+        const activityId = str(body.activityId, 40);
+        if (!ID_RE.test(activityId)) throw new HttpError(400, 'Pasirinkite veiklą.');
+        const [activity] = await sql`SELECT a.id, a.name, a.class_id AS "classId", c.name AS "className"
+          FROM activities a JOIN classes c ON c.id = a.class_id
+          WHERE a.id = ${activityId} AND EXISTS (
+            SELECT 1 FROM activity_sessions s WHERE s.activity_id = a.id AND s.d = ${date}
+          )`;
+        if (!activity) throw new HttpError(404, 'Nurodytą dieną veikla nerasta.');
+        if (me.classIds !== null && !me.classIds.includes(activity.classId)) {
+          throw new HttpError(403, 'Neturite prieigos prie šio komiteto.');
+        }
+        [created] = await sql`INSERT INTO attendance_day_locks
+          (id, scope, day, activity_id, locked_by, locked_by_name)
+          VALUES (${newId('al')}, 'activity', ${date}::date, ${activityId}, ${me.id}, ${me.name})
+          ON CONFLICT (activity_id, day) WHERE scope = 'activity' DO NOTHING
+          RETURNING id`;
+        details = [`Veikla: ${activity.name}`, `Komitetas: ${activity.className}`, `Data: ${date}`];
+      } else {
+        [created] = await sql`INSERT INTO attendance_day_locks
+          (id, scope, day, locked_by, locked_by_name)
+          VALUES (${newId('al')}, 'day', ${date}::date, ${me.id}, ${me.name})
+          ON CONFLICT (day) WHERE scope = 'day' DO NOTHING
+          RETURNING id`;
+        details = [`Apimtis: visi komitetai ir veiklos`, `Data: ${date}`];
+      }
+      if (!created) throw new HttpError(409, 'Šis lankomumas jau užrakintas.');
+      await logEvent(sql, me, 'admin', `Užrakintas lankomumas · ${date}`, details);
+      return { ok: true };
+    }
+
+    case 'attendance-unlock-request': {
+      requirePerm(me, 'attendance.day.lock');
+      const id = str(body.id, 40), reason = str(body.reason, 1000).trim();
+      if (!ID_RE.test(id)) throw new HttpError(400, 'Netinkamas užrakto įrašas.');
+      if (reason.length < 5) throw new HttpError(400, 'Nurodykite bent 5 simbolių atrakinimo priežastį.');
+      const [request] = await sql`UPDATE attendance_day_locks l
+        SET unlock_requester_id = ${me.id}, unlock_requester_name = ${me.name},
+          unlock_reason = ${reason}, unlock_requested_at = now()
+        WHERE l.id = ${id} AND l.unlock_requested_at IS NULL
+          AND (l.scope = 'day' OR ${me.classIds}::text[] IS NULL OR EXISTS (
+            SELECT 1 FROM activities a WHERE a.id = l.activity_id AND a.class_id = ANY(${me.classIds}::text[])
+          ))
+        RETURNING l.scope, l.day::text AS date, l.activity_id AS "activityId"`;
+      if (!request) throw new HttpError(409, 'Užraktas nerastas arba atrakinimo prašymas jau pateiktas.');
+      await logEvent(sql, me, 'admin', `Pateiktas prašymas atrakinti lankomumą · ${request.date}`, [reason]);
+      return { ok: true };
+    }
+
+    case 'attendance-unlock-decide': {
+      if (!isSuper) throw new HttpError(403, 'Atrakinimo prašymus gali spręsti tik superadministratorius.');
+      const id = str(body.id, 40), decision = str(body.decision, 10);
+      if (!ID_RE.test(id) || !['approve', 'reject'].includes(decision)) {
+        throw new HttpError(400, 'Netinkamas atrakinimo sprendimas.');
+      }
+      const [request] = await sql`SELECT l.scope, l.day::text AS date, l.unlock_reason AS reason,
+          l.unlock_requester_name AS "requesterName", a.name AS "activityName", c.name AS "className"
+        FROM attendance_day_locks l LEFT JOIN activities a ON a.id = l.activity_id
+        LEFT JOIN classes c ON c.id = a.class_id
+        WHERE l.id = ${id} AND l.unlock_requested_at IS NOT NULL`;
+      if (!request) throw new HttpError(409, 'Atrakinimo prašymas jau išspręstas arba neberastas.');
+      const [updated] = decision === 'approve'
+        ? await sql`DELETE FROM attendance_day_locks
+            WHERE id = ${id} AND unlock_requested_at IS NOT NULL RETURNING id`
+        : await sql`UPDATE attendance_day_locks SET unlock_requester_id = NULL, unlock_requester_name = '',
+            unlock_reason = '', unlock_requested_at = NULL
+          WHERE id = ${id} AND unlock_requested_at IS NOT NULL RETURNING id`;
+      if (!updated) throw new HttpError(409, 'Atrakinimo prašymo būseną jau pakeitė kitas superadministratorius.');
+      const scopeName = request.scope === 'day' ? 'visi komitetai ir veiklos' : `veikla „${request.activityName}“ · ${request.className}`;
+      await logEvent(sql, me, 'admin', `${decision === 'approve' ? 'Patvirtintas' : 'Atmestas'} lankomumo atrakinimo prašymas · ${scopeName} · ${request.date}`,
+        [`Prašytojas: ${request.requesterName}`, request.reason]);
+      return { ok: true, status: decision === 'approve' ? 'unlocked' : 'rejected' };
+    }
+
     case 'limit-override-request': {
       requirePerm(me, 'attendance.limit.override');
       const classId = str(body.classId, 40), date = str(body.date, 10);

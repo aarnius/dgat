@@ -1,4 +1,4 @@
-import { db, handler, HttpError, getUser, requireUser, requirePerm, canAny, canView, newId, str, logQ, featureEnabled, pastActivityEditDays, hasApprovedAttendanceLimitOverride } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requireUser, requirePerm, canAny, canView, newId, str, logQ, featureEnabled, pastActivityEditDays, hasApprovedAttendanceLimitOverride, assertAttendanceUnlocked } from '../lib/server.js';
 
 /* Veiklos: komiteto veikla → užsiėmimai (datos) → lankomumo žymos.
    GET – visa matoma būsena; POST {action} – kūrimas, redagavimas, trynimas, žymėjimas.
@@ -164,6 +164,8 @@ export default handler(async (req, res, body) => {
     case 'activity-delete': {
       requirePerm(me, 'activities.delete');
       const a = await loadActivity(sql, me, needId(body.id));
+      const dates = (await sql`SELECT DISTINCT d FROM activity_sessions WHERE activity_id = ${a.id}`).map((x) => x.d);
+      await assertAttendanceUnlocked(sql, dates, a.id);
       const [{ first }] = await sql`SELECT min(d) AS first FROM activity_sessions WHERE activity_id = ${a.id}`;
       await needPast(sql, me, first, a.class_id);
       const [{ ns, nr }] = await sql`SELECT (SELECT count(*)::int FROM activity_sessions WHERE activity_id = ${a.id}) AS ns,
@@ -189,6 +191,7 @@ export default handler(async (req, res, body) => {
         const [s] = await sql`SELECT id, d FROM activity_sessions WHERE id = ${id} AND activity_id = ${a.id}`;
         if (!s) throw new HttpError(404, 'Užsiėmimas nerastas.');
         await needPast(sql, me, s.d, a.class_id); await needPast(sql, me, d, a.class_id);
+        await assertAttendanceUnlocked(sql, [s.d, d], a.id);
         await sql.transaction([
           sql`UPDATE activity_sessions SET d = ${d}, t_from = ${from}, t_to = ${to}, note = ${note} WHERE id = ${id}`,
           logQ(sql, me, 'activities', `Veikla „${a.name}“: pakeistas užsiėmimas ${s.d !== d ? s.d + ' → ' : ''}${label}`, note ? [`Aprašymas: ${note}`] : [], null),
@@ -197,6 +200,7 @@ export default handler(async (req, res, body) => {
         requirePerm(me, 'activities.create', 'activities.edit');
         const dates = expandDates(d, str(body.repeatUntil, 10));
         await needPast(sql, me, dates[0], a.class_id);
+        await assertAttendanceUnlocked(sql, dates, a.id);
         await sql.transaction([
           sql`INSERT INTO activity_sessions (id, activity_id, d, t_from, t_to, note)
             SELECT * FROM unnest(${dates.map(() => newId('s'))}::text[], ${dates.map(() => a.id)}::text[], ${dates}::text[], ${dates.map(() => from)}::text[], ${dates.map(() => to)}::text[], ${dates.map(() => note)}::text[])`,
@@ -214,6 +218,7 @@ export default handler(async (req, res, body) => {
       if (!s) return snapshot(sql, me);
       const a = await loadActivity(sql, me, s.activity_id);
       await needPast(sql, me, s.d, a.class_id);
+      await assertAttendanceUnlocked(sql, s.d, a.id);
       const [{ n }] = await sql`SELECT count(*)::int AS n FROM activity_records WHERE session_id = ${sid}`;
       await sql.transaction([
         sql`DELETE FROM activity_sessions WHERE id = ${sid}`,
@@ -257,6 +262,7 @@ export default handler(async (req, res, body) => {
         ups.push(x);
       });
       if (!ups.length && !dels.length) return { ok: true };
+      await assertAttendanceUnlocked(sql, s.d, s.aid);
 
       const changed = [...ups, ...dels];
       const names = new Map((await sql`SELECT id, first_name AS first, last_name AS last FROM students WHERE id = ANY(${changed.map((x) => x.sid)}::text[])`).map((r) => [r.id, nm(r)]));
@@ -295,6 +301,7 @@ export default handler(async (req, res, body) => {
       if (!s) throw new HttpError(404, 'Užsiėmimas nerastas.');
       if (!seesClass(me, s.cid)) throw new HttpError(403, 'Neturite prieigos prie šio komiteto.');
       await needPast(sql, me, s.d, s.cid, true);
+      await assertAttendanceUnlocked(sql, s.d, s.aid);
       const [eligible] = await sql`SELECT 1 AS x FROM student_classes sc
         WHERE sc.student_id = ${sid} AND sc.class_id = ${s.cid}
           AND (NOT EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = ${s.aid})
@@ -321,6 +328,7 @@ export default handler(async (req, res, body) => {
       if (!await featureEnabled(sql, 'qr_fast_check')) throw new HttpError(403, 'QR Fast Check funkcija šiuo metu išjungta.');
       const cid = needId(body.classId), d = str(body.date, 10), sid = needId(body.studentId);
       if (!validDate(d)) throw new HttpError(400, 'Netinkama lankomumo data.');
+      await assertAttendanceUnlocked(sql, d);
       const [{ today }] = await sql`SELECT (now() AT TIME ZONE 'Europe/Vilnius')::date::text AS today`;
       if (d !== today) throw new HttpError(400, 'Dienos QR kodą galima naudoti tik šiandien.');
       if (!seesClass(me, cid)) throw new HttpError(403, 'Neturite prieigos prie šio komiteto.');
