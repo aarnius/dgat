@@ -476,7 +476,8 @@ export default handler(async (req, res, body) => {
             FOR UPDATE
           ), changed AS (
             UPDATE records r SET s = 'E', n = p.reason, by_name = ${me.name}, by_id = ${me.id}, marked_at = now()
-            FROM pending p WHERE r.student_id = p.student_id AND r.class_id = p.class_id AND r.d = p.d AND r.s = 'A'
+            FROM pending p WHERE p.session_id IS NULL
+              AND r.student_id = p.student_id AND r.class_id = p.class_id AND r.d = p.d AND r.s = 'A'
             RETURNING r.student_id
           ), activity_changed AS (
             INSERT INTO activity_records (session_id, student_id, s, n, by_name, by_id, marked_at)
@@ -486,11 +487,21 @@ export default handler(async (req, res, body) => {
               by_name = EXCLUDED.by_name, by_id = EXCLUDED.by_id, marked_at = EXCLUDED.marked_at
             WHERE activity_records.s IN ('', 'A')
             RETURNING student_id
+          ), already_excused AS (
+            SELECT p.student_id FROM pending p
+            WHERE (p.session_id IS NULL AND EXISTS (
+              SELECT 1 FROM records r
+              WHERE r.student_id = p.student_id AND r.class_id = p.class_id AND r.d = p.d AND r.s = 'E'
+            )) OR (p.session_id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM activity_records ar
+              WHERE ar.session_id = p.session_id AND ar.student_id = p.student_id AND ar.s = 'E'
+            ))
           ), decided AS (
             UPDATE student_excuses e SET status = 'approved', decided_at = now(), decided_by = ${me.id},
               decided_by_name = ${me.name}, decision_reason = ''
             FROM pending p WHERE e.id = p.id AND e.status = 'pending'
-              AND (EXISTS (SELECT 1 FROM changed) OR EXISTS (SELECT 1 FROM activity_changed))
+              AND (EXISTS (SELECT 1 FROM changed) OR EXISTS (SELECT 1 FROM activity_changed)
+                OR EXISTS (SELECT 1 FROM already_excused))
             RETURNING e.id, e.student_id, e.class_id, e.d
           ) SELECT * FROM decided`;
       } else {
