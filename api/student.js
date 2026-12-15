@@ -1,6 +1,6 @@
 /* Mokinių paskyros: prisijungiama vartotojo vardu ir slaptažodžiu; išduotas kodas naudojamas vieną kartą paskyrai sukurti arba slaptažodžiui atkurti. */
 import crypto from 'node:crypto';
-import { db, handler, HttpError, getUser, requirePerm, excuseScope, str, logEvent, logQ, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE, featureEnabled, activityExcuseWindowHours, activityExcuseBeforeHours, pendingExcuseChangesEnabled, readToken } from '../lib/server.js';
+import { db, handler, HttpError, getUser, requirePerm, excuseScope, str, logEvent, logQ, codeLookup, encCode, decCode, studentCookie, clearStudentCookie, studentIdFor, newId, hashPw, checkPw, DUMMY_PW, assertPassword, USERNAME_RE, featureEnabled, activityExcuseWindowHours, activityExcuseBeforeHours, pendingExcuseChangesEnabled, readToken, assertAttendanceUnlocked } from '../lib/server.js';
 import { transport, sendMail } from '../lib/mail.js';
 
 const EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
@@ -228,6 +228,7 @@ export default handler(async (req, res, body) => {
       if (!session) throw new HttpError(404, 'Susirinkimas nerastas.');
       const [{ d }] = await sql`SELECT (now() AT TIME ZONE 'Europe/Vilnius')::date::text AS d`;
       if (session.d !== d) throw new HttpError(400, 'Greitasis patikrinimas galimas tik šios dienos susirinkimui.');
+      await assertAttendanceUnlocked(sql, session.d, session.activity_id);
       const [eligible] = await sql`SELECT 1 AS x FROM student_classes sc
         WHERE sc.student_id = ${sid} AND sc.class_id = ${session.class_id}
           AND (NOT EXISTS (SELECT 1 FROM activity_students x WHERE x.activity_id = ${session.activity_id})
@@ -260,6 +261,7 @@ export default handler(async (req, res, body) => {
       requireAttendanceQrToken(body.qrToken, 'day', classId, d);
       const [{ today }] = await sql`SELECT (now() AT TIME ZONE 'Europe/Vilnius')::date::text AS today`;
       if (d !== today) throw new HttpError(400, 'Dienos QR kodą galima naudoti tik šiandien.');
+      await assertAttendanceUnlocked(sql, d);
       const [student] = await sql`SELECT s.first_name AS first, s.last_name AS last, c.name AS class_name
         FROM students s JOIN student_classes sc ON sc.student_id = s.id JOIN classes c ON c.id = sc.class_id
         WHERE s.id = ${sid} AND c.id = ${classId}`;
@@ -469,6 +471,11 @@ export default handler(async (req, res, body) => {
       const scope = excuseScope(me, body.all === true);
       let result;
       if (decision === 'approve') {
+        const [pendingExcuse] = await sql`SELECT e.d, e.class_id AS "classId", ses.activity_id AS "activityId"
+          FROM student_excuses e LEFT JOIN activity_sessions ses ON ses.id = e.session_id
+          WHERE e.id = ${id} AND e.status = 'pending'
+            AND (${scope}::text[] IS NULL OR e.class_id = ANY(${scope}::text[]))`;
+        if (pendingExcuse) await assertAttendanceUnlocked(sql, pendingExcuse.d, pendingExcuse.activityId);
         [result] = await sql`WITH pending AS MATERIALIZED (
             SELECT id, student_id, class_id, d, reason, session_id FROM student_excuses
             WHERE id = ${id} AND status = 'pending'
